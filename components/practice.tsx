@@ -15,9 +15,7 @@ import { emitLearningEvent, announceAdaptation } from "./didapt-events";
 import { PrerequisiteGate } from "./course-glossary";
 export function Practice(props: Parameters<typeof CheckedPractice>[0]) {
   return (
-    <PrerequisiteGate key={props.exercise.id} exerciseId={props.exercise.id}>
-      <CheckedPractice {...props} />
-    </PrerequisiteGate>
+    <PrerequisiteGate key={props.exercise.id} exerciseId={props.exercise.id} render={gate=><CheckedPractice key={gate.replacementExercise?.id||props.exercise.id} {...props} exercise={gate.replacementExercise||props.exercise}/>}/>
   );
 }
 function CheckedPractice({

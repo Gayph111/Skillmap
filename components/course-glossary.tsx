@@ -116,7 +116,7 @@ export function CourseGlossary({
       courseId,
       lessonId,
       conceptId: c.id,
-    }).catch((e) => setError(e.message));
+    }).then(r=>{setConcepts(items=>items.map(item=>item.id===c.id?{...item,state:r.state}:item));setSelected(previous=>previous?.id===c.id?{...previous,state:r.state}:previous);}).catch((e) => setError(e.message));
   }
   return (
     <GlossaryContext.Provider value={{ concepts, open }}>
@@ -234,11 +234,13 @@ export function PrerequisiteGate({
   lessonId,
   micro,
   children,
+  render,
 }: {
   exerciseId?: string;
   lessonId?: string;
   micro?: string;
-  children: ReactNode;
+  children?: ReactNode;
+  render?:(gate:Row)=>ReactNode;
 }) {
   const [gate, setGate] = useState<Row | null>(null),
     [error, setError] = useState(""),
@@ -326,7 +328,7 @@ export function PrerequisiteGate({
   return (
     <>
       {gate.guidance && <p className="knowledge-bridge">{gate.guidance}</p>}
-      {children}
+      {render?render(gate):children}
     </>
   );
 }

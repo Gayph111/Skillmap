@@ -1,12 +1,13 @@
 "use client";
 import { useState } from "react";
 import type { Row } from "@/lib/types";
-export function ConsistencyInspector({ data }: { data: Row }) {
+export function ConsistencyInspector({ data,onCourse }: { data: Row;onCourse?:(id:string)=>void }) {
   const [query, setQuery] = useState("");
   if (!data) return <p>Проверок пока нет.</p>;
   return (
     <section className="consistency-inspector">
       <h2>Learning Consistency Inspector</h2>
+      <label>Курс<select aria-label="Курс для проверки целостности" value={data.courseId||""} onChange={e=>onCourse?.(e.target.value)}>{data.courses.map((c:Row)=><option key={c.id} value={c.id}>{c.title}</option>)}</select></label>
       <p>
         Понятия, зависимости и соответствие практики объяснённой теории.
         Показаны сохранённые результаты реальных операций.

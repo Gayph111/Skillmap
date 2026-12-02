@@ -47,6 +47,7 @@ const number = (n: unknown) =>
 export function ResearchLab() {
   const [ready, setReady] = useState(false);
   const [inspector, setInspector] = useState("");
+  const [consistencyCourse,setConsistencyCourse]=useState("");
   const [lab, setLab] = useState<Row | null>(null),
     [sessions, setSessions] = useState<Row[]>([]),
     [courses, setCourses] = useState<Row[]>([]),
@@ -80,6 +81,7 @@ export function ResearchLab() {
           ...(selected ? { experiment: selected } : {}),
           ...(engineModule ? { module: engineModule } : {}),
           ...(trace ? { trace } : {}),
+          ...(consistencyCourse?{course:consistencyCourse}:{}),
           ...(selected && inspector ? { participant: inspector } : {}),
         }),
     );
@@ -88,7 +90,7 @@ export function ResearchLab() {
     if (selected)
       setAnalysis(await api("experiments/" + selected + "/analytics"));
     setError("");
-  }, [selected, engineModule, trace, inspector]);
+  }, [selected, engineModule, trace, inspector,consistencyCourse]);
   useEffect(() => {
     openWorkspace()
       .then(async () => {
@@ -229,7 +231,7 @@ export function ResearchLab() {
           ))}
         </nav>
         {tab === "consistency" && (
-          <ConsistencyInspector data={lab?.consistency} />
+          <ConsistencyInspector data={lab?.consistency} onCourse={setConsistencyCourse}/>
         )}
         {tab === "sessions" && (
           <>
