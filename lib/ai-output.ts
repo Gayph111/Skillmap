@@ -1,3 +1,5 @@
+import { z } from "zod";
+import { diagramSchema } from "./diagram-contract";
 import { primitiveNames } from "./types";
 type Schema = Record<string, any>;
 const text = { type: "string" };
@@ -44,6 +46,7 @@ const activeQuestion = object({
   explanation: text,
 });
 export const codexOutputSchemas: Record<string, Schema> = {
+  diagram: z.toJSONSchema(diagramSchema),
   artifact: object({
     title: text,
     html: text,
@@ -74,6 +77,7 @@ export const codexOutputSchemas: Record<string, Schema> = {
             "generate_exercise",
             "generate_minigame",
             "adapt_lesson",
+            "create_diagram",
             "update_theme",
             "update_layout",
             "create_ui_component",
@@ -89,6 +93,8 @@ export const codexOutputSchemas: Record<string, Schema> = {
             null,
             "balance_equation_game",
             "interactive_diagram",
+            "drag_and_drop_matching",
+            "timeline_sort",
             "step_by_step_tutor",
             "flashcards",
             "quiz",

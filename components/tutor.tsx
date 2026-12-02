@@ -1,4 +1,5 @@
 "use client";
+import { LearningDiagram } from "./learning-diagram";
 import { useState, useEffect, useRef } from "react";
 import { Sparkles, Send, MessageCircle, Plus } from "lucide-react";
 import { api, RichText } from "./ui";
@@ -70,6 +71,13 @@ export function Tutor({
         requestId: requestId.current,
       });
       setMessages((m) => [...m, reply]);
+      for (const action of reply.actions || [])
+        if (action.diagram)
+          window.dispatchEvent(
+            new CustomEvent("skillmap-diagram-created", {
+              detail: action.diagram,
+            }),
+          );
       requestId.current = null;
       if (reply.actions?.some((a: Row) => a.status === "applied"))
         notifyPersonalChange();
@@ -126,6 +134,7 @@ export function Tutor({
                 "Приведи понятный пример",
                 "Не получается. Помоги разобраться",
                 "Сделай тёмную тему и увеличь текст",
+                "Покажи схему через Дидапт",
                 "Что умеет DidApt?",
               ].map((p) => (
                 <button key={p} onClick={() => send(p)}>
@@ -157,8 +166,11 @@ export function Tutor({
                       ? "Готово к просмотру"
                       : a.status === "staged"
                         ? "Требуется следующий шаг"
-                        : "Результат сохранён"}
+                        : a.status === "needs_setup"
+                          ? "Нужна настройка"
+                          : "Результат сохранён"}
                 </span>
+                {a.diagram && <LearningDiagram diagram={a.diagram} compact />}
                 {a.url && (
                   <a className="button quiet" href={a.url}>
                     Открыть результат

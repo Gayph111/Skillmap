@@ -83,6 +83,6 @@ test("Malformed course JSON recovers to a valid curated course", async () => {
   }
 });
 test("Each AI role has a distinct scoped prompt", () => {
-  assert.equal(Object.keys(rolePrompts).length, 20);
-  assert.equal(new Set(Object.values(rolePrompts)).size, 20);
+  assert.equal(Object.keys(rolePrompts).length, 21);
+  assert.equal(new Set(Object.values(rolePrompts)).size, 21);
 });

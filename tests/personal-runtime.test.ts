@@ -1,3 +1,4 @@
+import { diagramsForLesson } from "../lib/learning-diagram";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
@@ -201,7 +202,8 @@ test("Assistant executes real tools once, previews complex widgets, explains the
       message: "Что умеет DidApt?",
     });
     assert.equal(facts.provider, "platform-registry");
-    assert.match(facts.content, /проверенн/);
+    assert.match(facts.content, /проверенн|утверждённ/);
+    assert.equal(facts.actions.length, 0);
     const failed = await assistantChat(f.db, "b", {
       message: "Создай уникальную мини-игру",
     });
@@ -561,6 +563,44 @@ test("Reset removes BKT history and prevents retained pre-reset course answers f
     assert.equal(
       (await f.db.get("SELECT COUNT(*) AS n FROM exercise_attempts"))!.n,
       1,
+    );
+  } finally {
+    f.close();
+  }
+});
+
+test("Explicit Didapt diagram is drawn, saved, idempotent and isolated from other learners", async () => {
+  const f = await fixture();
+  try {
+    const request = {
+      requestId: randomUUID(),
+      courseId: "algebra",
+      lessonId: "algebra-l0",
+      message: "Сделай схему через Дидапт",
+    };
+    const result = await assistantChat(f.db, "a", request);
+    assert.equal(result.actions[0].tool, "create_diagram");
+    assert.equal(result.actions[0].status, "created");
+    assert.ok(result.actions[0].diagram.nodes.length >= 2);
+    assert.ok(result.actions[0].diagram.edges.length > 0);
+    assert.equal((await assistantChat(f.db, "a", request)).id, result.id);
+    const lesson = (await f.db.get("SELECT * FROM lessons WHERE id=?", [
+      "algebra-l0",
+    ]))!;
+    assert.equal((await diagramsForLesson(f.db, "a", lesson)).length, 1);
+    assert.equal((await diagramsForLesson(f.db, "b", lesson)).length, 0);
+    await f.db.run("UPDATE lessons SET content=? WHERE id=?", [
+      lesson.content + " Исправление источника.",
+      lesson.id,
+    ]);
+    assert.equal(
+      (
+        await diagramsForLesson(f.db, "a", {
+          ...lesson,
+          content: lesson.content + " Исправление источника.",
+        })
+      ).length,
+      0,
     );
   } finally {
     f.close();

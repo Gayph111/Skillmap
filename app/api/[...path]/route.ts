@@ -1,3 +1,4 @@
+import { diagramsForLesson } from "@/lib/learning-diagram";
 import { topicSupport } from "@/lib/topic-support";
 import { registerAccount, signInAccount, isRegistered } from "@/lib/accounts";
 import { knowledgeGraph, forecastExercises } from "@/lib/knowledge-engine";
@@ -450,6 +451,7 @@ async function getRoute(request: Request, context: Context) {
         artifacts: await artifactsView(db, user.id, lesson.id),
         lesson: { ...lesson, exercises: exercises.map(publicExercise) },
         study: await studyView(db, lesson, user.id),
+        diagrams: await diagramsForLesson(db, user.id, lesson),
         course,
         interventions: components.map((c) => ({
           ...c,

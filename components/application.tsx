@@ -61,6 +61,7 @@ import { Dashboard } from "./dashboard";
 import { ru } from "@/lib/ru";
 import { pathLabels } from "@/lib/learning-path-labels";
 import { nextLearningSkill } from "@/lib/learning-navigation";
+import { LessonDiagrams } from "./learning-diagram";
 import { Tutor } from "./tutor";
 import { PersonalRuntime, notifyPersonalChange } from "./personal-runtime";
 import { DidaptControl } from "./didapt-control";
@@ -1160,6 +1161,11 @@ function LessonPage({
                 onChanged={() => location.reload()}
               />
             ))}
+          <LessonDiagrams
+            key={`diagrams-${l.id}`}
+            lessonId={l.id}
+            initial={loaded.diagrams}
+          />
           {loaded.didaptAvailable && (
             <DidaptPanel
               key={`didapt-${l.id}`}

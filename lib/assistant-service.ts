@@ -52,7 +52,12 @@ export async function assistantChat(db: DB, userId: string, input: unknown) {
     a.lessonId,
   );
   const requestId = a.requestId || randomUUID();
-  let reply = await assistantActions(db, userId, { ...a, requestId });
+  const recentHistory = await assistantHistory(db, userId, a.courseId);
+  let reply = await assistantActions(db, userId, {
+    ...a,
+    requestId,
+    history: recentHistory,
+  });
   if (!reply) {
     if (
       /(что|как|умеешь|возможност).*(didapt|didapt|дидапт|нейропрофил|платформ|умеешь)/i.test(
@@ -63,7 +68,7 @@ export async function assistantChat(db: DB, userId: string, input: unknown) {
         id: randomUUID(),
         role: "assistant",
         content:
-          "DidApt — движок персонализации SkillMap. Он использует проверенные учебные попытки, отмечает неопределённость оценки и предлагает другой способ разбора. Я могу менять вашу тему, размер текста и навигацию, готовить персональные тренажёры по утверждённому материалу, показывать профиль и историю, подготавливать новый курс через диагностику. Сложные виджеты сначала показываю для подтверждения. Изменения хранятся на сервере и действуют только для вас. В центре DidApt можно посмотреть версии и отменить дизайн. Свободный программный код никогда не выполняется в основной странице. Для нового тренажёра включите персонализацию в «Прогрессе» и выберите урок.",
+          "Я могу объяснить тему с учётом переписки и выполнить действия через DidApt. В открытом уроке напишите «Покажи схему»: появятся блоки со связями, а по нажатию — пояснения. Схема сохранится в чате и уроке. Также можно попросить изменить тему, размер текста и навигацию, показать ошибки или начать новый курс через диагностику. Для персональных тренажёров по утверждённым источникам включите персонализацию в «Прогрессе». Изменения сохраняются только для вас; версии дизайна можно отменить в центре DidApt.",
         provider: "platform-registry",
         actions: [],
         created_at: Date.now(),
@@ -77,13 +82,13 @@ export async function assistantChat(db: DB, userId: string, input: unknown) {
         id: randomUUID(),
         role: "assistant",
         content:
-          "Запрошенное действие не выполнено: я не смог сопоставить его с доступным инструментом. Можно изменить тему, палитру, текст и навигацию, подготовить виджет прогресса, открыть диагностику нового курса или создать тренажёр в выбранном уроке. Сформулируйте одно из этих действий конкретнее.",
+          "Не удалось подобрать инструмент для этого действия. Я могу показать схему текущего урока, изменить тему, палитру, текст и навигацию, подготовить виджет прогресса, открыть диагностику нового курса или создать персональный тренажёр. Уточните, какой результат хотите получить.",
         provider: "platform-registry",
         actions: [],
         created_at: Date.now(),
       };
     else {
-      const history = await assistantHistory(db, userId, a.courseId);
+      const history = recentHistory;
       const result = await aiWithFallback("tutor", {
         message: a.message,
         platform: platformFacts,

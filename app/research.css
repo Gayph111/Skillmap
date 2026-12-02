@@ -540,3 +540,100 @@
   background: var(--surface, #edf5ef);
   font-size: 13px;
 }
+
+.learning-diagram {
+  margin: 18px 0;
+  padding: 18px;
+  border: 1px solid var(--border, #d9e3dd);
+  border-radius: 16px;
+  background: var(--surface, #f6faf7);
+  color: var(--text, #203c2e);
+}
+.learning-diagram figcaption small {
+  font-size: 10px;
+  letter-spacing: 0.1em;
+  color: var(--muted, #61776a);
+}
+.learning-diagram h3 {
+  margin: 7px 0;
+}
+.learning-diagram figcaption p,
+.diagram-detail {
+  font-size: 13px;
+  line-height: 1.55;
+}
+.diagram-canvas {
+  overflow-x: auto;
+  margin: 12px 0;
+  border-radius: 12px;
+}
+.diagram-canvas svg {
+  display: block;
+  width: 100%;
+  max-height: 680px;
+}
+.diagram-edge {
+  color: #7d9c89;
+}
+.diagram-edge path {
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+}
+.diagram-edge text {
+  font-size: 11px;
+  fill: var(--text, #244632);
+  paint-order: stroke;
+  stroke: var(--surface, #f6faf7);
+  stroke-width: 5px;
+  stroke-linejoin: round;
+}
+.diagram-node {
+  cursor: pointer;
+  outline: none;
+}
+.diagram-node rect {
+  fill: var(--surface, #fff);
+  stroke: #90ad9b;
+  stroke-width: 1.5;
+}
+.diagram-node.selected rect,
+.diagram-node:focus rect {
+  fill: var(--surface, #e4f2e8);
+  stroke: #24835a;
+  stroke-width: 3;
+}
+.diagram-node text {
+  fill: var(--text, #203c2e);
+  font-size: 13px;
+  font-weight: 600;
+  pointer-events: none;
+}
+.diagram-detail {
+  padding: 12px 14px;
+  border-radius: 10px;
+  border: 1px solid var(--border, #d9e3dd);
+}
+.diagram-detail p {
+  margin: 6px 0;
+}
+.diagram-detail .diagram-relation {
+  margin-top: 9px;
+  font-size: 12px;
+  color: var(--muted, #61776a);
+}
+.learning-diagram > small {
+  display: block;
+  margin-top: 10px;
+  font-size: 11px;
+  color: var(--muted, #61776a);
+}
+.learning-diagram.compact {
+  padding: 10px;
+}
+.learning-diagram.compact .diagram-canvas {
+  margin: 8px 0;
+}
+.lesson-diagrams {
+  scroll-margin-top: 24px;
+}

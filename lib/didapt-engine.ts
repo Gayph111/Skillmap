@@ -1,3 +1,5 @@
+import { createLearningDiagram } from "./learning-diagram";
+import { formats } from "./didapt-spec";
 import { changeLearningPath, pathLabels } from "./learning-path";
 import { featureAllowed, activeParticipant } from "./experiment-policy";
 import { knowledgeGraph } from "./knowledge-engine";
@@ -47,6 +49,7 @@ export const toolNames = [
   "generate_exercise",
   "generate_minigame",
   "adapt_lesson",
+  "create_diagram",
   "update_theme",
   "update_layout",
   "create_ui_component",
@@ -59,23 +62,69 @@ export const operationSchema = z
     tool: z.enum(toolNames),
     patch: uiPatchSchema.optional(),
     goal: z.string().min(3).max(500).optional(),
-    format: z
-      .enum([
-        "balance_equation_game",
-        "interactive_diagram",
-        "step_by_step_tutor",
-        "flashcards",
-        "quiz",
-      ])
-      .optional(),
+    format: z.enum(formats).optional(),
     title: z.string().max(100).optional(),
   })
   .strict();
 export const planSchema = z
   .object({ operations: z.array(operationSchema).max(4) })
   .strict();
+const wirePatchSchema = z
+  .object({
+    theme: z.enum(["light", "dark"]).nullable(),
+    palette: z.enum(["forest", "ocean", "violet"]).nullable(),
+    font: z.enum(["normal", "large", "xlarge"]).nullable(),
+    navigation: z.enum(["left", "top"]).nullable(),
+    focus: z.boolean().nullable(),
+    density: z.enum(["comfortable", "minimal"]).nullable(),
+    interactivePreferred: z.boolean().nullable(),
+  })
+  .strict();
+export const assistantPlanSchema = z
+  .object({
+    operations: z
+      .array(
+        z
+          .object({
+            tool: z.enum(toolNames),
+            patch: wirePatchSchema.nullable(),
+            goal: z.string().min(3).max(500).nullable(),
+            format: z.enum(formats).nullable(),
+            title: z.string().max(100).nullable(),
+          })
+          .strict(),
+      )
+      .max(4),
+  })
+  .strict();
+export function normalizedAssistantPlan(
+  raw: z.infer<typeof assistantPlanSchema>,
+) {
+  return planSchema.parse({
+    operations: raw.operations.map((op) =>
+      Object.fromEntries(
+        Object.entries({
+          ...op,
+          patch: op.patch
+            ? Object.fromEntries(
+                Object.entries(op.patch).filter(([, v]) => v !== null),
+              )
+            : null,
+        }).filter(([, v]) => v !== null),
+      ),
+    ),
+  });
+}
 export const assistantInputHash = (input: Row) =>
-  createHash("sha256").update(JSON.stringify(input)).digest("hex");
+  createHash("sha256")
+    .update(
+      JSON.stringify(
+        Object.fromEntries(
+          Object.entries(input).filter(([key]) => key !== "history"),
+        ),
+      ),
+    )
+    .digest("hex");
 export const platformFacts = {
   name: "SkillMap AI",
   engine:
@@ -137,7 +186,12 @@ export const DidaptEngine = {
     db: DB,
     userId: string,
     operation: unknown,
-    context: { courseId?: string; lessonId?: string; request: string },
+    context: {
+      courseId?: string;
+      lessonId?: string;
+      request: string;
+      history?: Row[];
+    },
   ) {
     const op = operationSchema.parse(operation);
     const needed =
@@ -146,7 +200,7 @@ export const DidaptEngine = {
         ? "dynamicUI"
         : op.tool === "generate_minigame" || op.tool === "generate_simulation"
           ? "generatedMinigames"
-          : op.tool === "generate_exercise"
+          : op.tool === "generate_exercise" || op.tool === "create_diagram"
             ? "adaptiveTasks"
             : null;
     if (needed && !(await featureAllowed(db, userId, needed)))
@@ -264,6 +318,25 @@ export const DidaptEngine = {
       context.courseId,
       context.lessonId,
     );
+    if (op.tool === "create_diagram") {
+      if (!state.lesson)
+        throw new HttpError(409, "Откройте урок, для которого нужна схема.");
+      const diagram = await createLearningDiagram(
+        db,
+        userId,
+        state.lesson.id,
+        op.goal || context.request,
+        context.history,
+      );
+      return {
+        tool: op.tool,
+        status: "created",
+        diagram,
+        url: `/course/${state.lesson.course_id}?lesson=${state.lesson.id}#didapt-diagrams`,
+        summary:
+          "Схема готова. Нажмите на блоки, чтобы раскрыть пояснения. Она сохранена в чате и текущем уроке.",
+      };
+    }
     if (["get_user_learning_profile", "get_learning_profile"].includes(op.tool))
       return {
         tool: op.tool,
@@ -392,8 +465,28 @@ export const DidaptEngine = {
 export function localIntent(
   message: string,
 ): z.infer<typeof planSchema> | null {
-  const m = message.toLowerCase(),
+  const m = message
+      .toLowerCase()
+      .replace(/```[\s\S]*?```|«[^»]*»|"[^"\n]*"|^>.*$/gm, " "),
     patch: z.infer<typeof uiPatchSchema> = {};
+  const diagramRequest =
+    /схем|диаграм|mind.?map|майнд.?карт|наглядн/.test(m) &&
+    !/^(что такое|как работает|зачем нужна|что означает)(?:\s|$)/u.test(
+      m.trim(),
+    );
+  const didaptRequest =
+    /(используй|задействуй|подключи|через|помощью|примени|сделай|покажи|хочу).*(дидапт|didapt)|(дидапт|didapt).*(объясни|покажи|сделай|помоги)/i.test(
+      m,
+    );
+  if (
+    /не (рисуй|делай|создавай|используй)|без схем|без дидапт/.test(m) &&
+    /схем|дидапт|didapt/.test(m)
+  )
+    return { operations: [] };
+  if (diagramRequest || didaptRequest)
+    return {
+      operations: [{ tool: "create_diagram", goal: message.slice(0, 500) }],
+    };
   if (/покажи.*граф.*знани/.test(m))
     return { operations: [{ tool: "get_knowledge_graph" }] };
   if (/разбер.*ошиб|анализ.*ошиб/.test(m))
@@ -472,6 +565,7 @@ export async function assistantActions(
     requestId: string;
     courseId?: string;
     lessonId?: string;
+    history?: Row[];
   },
 ) {
   const hash = assistantInputHash(input),
@@ -493,8 +587,8 @@ export async function assistantActions(
   let plan = localIntent(input.message);
   if (
     !plan &&
-    /измени|поменяй|настрой|перенеси|создай|сгенерируй|добавь|убери|увеличь|покажи.*профил|истори.*адаптац/.test(
-      input.message.toLowerCase(),
+    /сдел|созд|покаж|нуж|хоч|помог|использ|адапт|добав|убер|настро|верн|помен|перенес|сген|состав|постро|нагляд|визуал|дидапт|didapt|схем|тренаж|мини.?игр/i.test(
+      input.message,
     ) &&
     aiProvider().name !== "demo"
   ) {
@@ -511,24 +605,19 @@ export async function assistantActions(
         platform: platformFacts,
         currentUI: state.ui.config,
         lesson: state.lesson ? { title: state.lesson.title } : null,
+        course: state.course,
+        history: input.history?.slice(-8).map((m) => ({
+          role: m.role,
+          content: String(m.content).slice(0, 900),
+        })),
+        schema: z.toJSONSchema(assistantPlanSchema),
       },
       true,
+      assistantPlanSchema,
     );
-    const raw = JSON.parse(result.content);
-    plan = planSchema.parse({
-      operations: raw.operations?.map((op: Row) =>
-        Object.fromEntries(
-          Object.entries({
-            ...op,
-            patch: op.patch
-              ? Object.fromEntries(
-                  Object.entries(op.patch).filter(([, v]) => v !== null),
-                )
-              : null,
-          }).filter(([, v]) => v !== null),
-        ),
-      ),
-    });
+    plan = normalizedAssistantPlan(
+      assistantPlanSchema.parse(JSON.parse(result.content)),
+    );
   }
   if (!plan?.operations.length) return null;
   const reserved = await db.tx(async (tx) => {
