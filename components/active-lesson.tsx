@@ -408,6 +408,9 @@ export function ActiveLesson({
       {error && (
         <div className="experience-error" role="alert">
           <p>{error}</p>
+          <button className="button quiet" onClick={() => setPanel("brief")}>
+            Открыть готовый конспект
+          </button>
           {!pack && (
             <button
               className="button quiet"

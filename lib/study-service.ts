@@ -81,8 +81,10 @@ export async function prepareExperience(db: DB, lesson: Row, userId: string) {
             exercise: parseExercise(raw),
             sourceCards: quickCards(lesson.content),
             labKind: labFor(lesson as any, course as any),
+            schema: z.toJSONSchema(experienceSchema),
           },
           true,
+          experienceSchema,
         );
         let output: unknown;
         try {

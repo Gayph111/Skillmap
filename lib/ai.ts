@@ -197,7 +197,9 @@ export class CompatibleAIProvider implements AIProvider {
       apiKey: process.env.AI_API_KEY,
       baseURL: base,
       timeout:
-        role.startsWith("curriculum_") || role === "lesson_material"
+        role.startsWith("curriculum_") ||
+        role === "lesson_material" ||
+        role === "lesson"
           ? 180000
           : 60000,
       maxRetries: 0,
@@ -213,10 +215,24 @@ export class CompatibleAIProvider implements AIProvider {
         process.env.AI_PROTOCOL === "responses" ||
         (!process.env.AI_PROTOCOL && base.includes("codex.sale"))
       ) {
+        const outputSchema =
+          input.schema &&
+          typeof input.schema === "object" &&
+          !Array.isArray(input.schema)
+            ? input.schema
+            : undefined;
         const request = {
           model,
           instructions,
-          input: JSON.stringify(input),
+          input: JSON.stringify(
+            jsonMode
+              ? {
+                  ...input,
+                  outputInstructions:
+                    "Return only valid JSON matching the requested output contract. No Markdown fences or surrounding prose.",
+                }
+              : input,
+          ),
           store: false,
           max_output_tokens: outputTokenLimit(role),
           ...(base.includes("codex.sale")
@@ -226,12 +242,12 @@ export class CompatibleAIProvider implements AIProvider {
             ? {
                 text: {
                   format:
-                    input.schema && process.env.AI_STRUCTURED_OUTPUT !== "json"
+                    outputSchema && process.env.AI_STRUCTURED_OUTPUT !== "json"
                       ? {
                           type: "json_schema" as const,
                           name: role,
                           strict: true,
-                          schema: input.schema,
+                          schema: outputSchema,
                         }
                       : { type: "json_object" as const },
                 },
@@ -243,7 +259,7 @@ export class CompatibleAIProvider implements AIProvider {
           r = await client.responses.create(request);
         } catch (e) {
           if (
-            input.schema &&
+            outputSchema &&
             process.env.AI_STRUCTURED_OUTPUT !== "strict" &&
             [400, 422].includes((e as any).status) &&
             /schema|format|strict|unsupported/i.test((e as Error).message)
