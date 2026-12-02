@@ -48,6 +48,14 @@ test("Visual and Didapt requests execute a diagram tool, without treating quoted
   assert.equal(localIntent("Что такое схема?"), null);
   assert.equal(localIntent("Не рисуй схему")?.operations.length, 0);
   assert.equal(localIntent("Объясни фразу «сделай схему»"), null);
+  assert.notEqual(
+    localIntent("Хочу карточки через Дидапт")?.operations[0]?.tool,
+    "create_diagram",
+  );
+  assert.equal(
+    localIntent("Сделай тёмную тему через Дидапт")?.operations[0]?.tool,
+    "apply_personal_patch",
+  );
 });
 test("Wire contract accepts every supported format and rejects invented tool formats before execution", () => {
   for (const format of [

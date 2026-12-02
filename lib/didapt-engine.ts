@@ -478,12 +478,14 @@ export function localIntent(
     /(используй|задействуй|подключи|через|помощью|примени|сделай|покажи|хочу).*(дидапт|didapt)|(дидапт|didapt).*(объясни|покажи|сделай|помоги)/i.test(
       m,
     );
+  const specificAction =
+    /карточ|flashcard|викторин|квиз|quiz|тест|мини.?игр|тренаж|симуляц|сопостав|таймлайн|хронолог|пошаг|т[её]мн|светл|палитр|цвет|дизайн|интерфейс|навигац|шрифт|размер.*текст|увелич.*текст|меню|виджет|профил|истори|ошиб|граф.*знани|курс|маршрут|программ/.test(m);
   if (
     /не (рисуй|делай|создавай|используй)|без схем|без дидапт/.test(m) &&
     /схем|дидапт|didapt/.test(m)
   )
     return { operations: [] };
-  if (diagramRequest || didaptRequest)
+  if (diagramRequest || (didaptRequest && !specificAction))
     return {
       operations: [{ tool: "create_diagram", goal: message.slice(0, 500) }],
     };
