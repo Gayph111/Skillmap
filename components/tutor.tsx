@@ -34,11 +34,24 @@ export function Tutor({
   const [showLegacy, setShowLegacy] = useState(false);
   const shown = messages.filter((m) => !hideLegacy || showLegacy || !m.legacy);
   useEffect(() => {
+    let cancelled = false;
+    setMessages([]);
     api(
       "assistant" + (courseId ? "?course=" + encodeURIComponent(courseId) : ""),
     )
-      .then(setMessages)
-      .catch((e) => setError(e.message));
+      .then((history: Row[]) => {
+        if (cancelled) return;
+        setMessages((current) => {
+          const ids = new Set(history.map((m) => m.id));
+          return [...history, ...current.filter((m) => !ids.has(m.id))];
+        });
+      })
+      .catch((e) => {
+        if (!cancelled) setError(e.message);
+      });
+    return () => {
+      cancelled = true;
+    };
   }, [courseId]);
   useEffect(() => {
     if (externalPrompt) {
@@ -79,7 +92,7 @@ export function Tutor({
         message,
         requestId: requestId.current,
       });
-      setMessages((m) => [...m, reply]);
+      setMessages((m) => [...m.filter((item) => item.id !== reply.id), reply]);
       for (const action of reply.actions || [])
         if (action.diagram)
           window.dispatchEvent(

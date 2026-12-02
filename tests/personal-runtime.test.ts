@@ -1,4 +1,8 @@
-import { diagramsForLesson } from "../lib/learning-diagram";
+import {
+  diagramsForLesson,
+  createLearningDiagram,
+} from "../lib/learning-diagram";
+import { DemoAIProvider } from "../lib/ai";
 import { generateInteractive } from "../lib/interactive-generator";
 import { test } from "node:test";
 import assert from "node:assert/strict";
@@ -604,6 +608,60 @@ test("Explicit Didapt diagram is drawn, saved, idempotent and isolated from othe
       0,
     );
   } finally {
+    f.close();
+  }
+});
+
+test("Diagram repair distinguishes reviewer corrections from source evidence and preserves the candidate for another bounded attempt", async () => {
+  const f = await fixture();
+  const complete = DemoAIProvider.prototype.complete;
+  let diagrams = 0,
+    reviews = 0;
+  try {
+    DemoAIProvider.prototype.complete = async function (role, input) {
+      if (role === "diagram_review") {
+        reviews++;
+        return JSON.stringify(
+          reviews === 1
+            ? {
+                approved: false,
+                issues: [
+                  "Исправьте направление связи; цитируйте только исходный материал.",
+                ],
+              }
+            : { approved: true, issues: [] },
+        );
+      }
+      const output = await complete.call(this, role, input);
+      if (role !== "diagram") return output;
+      diagrams++;
+      assert.ok(
+        input.sourceExcerpts.every((quote: string) =>
+          input.lesson.content.includes(quote),
+        ),
+      );
+      if (diagrams > 1) assert.ok(input.previousDraft);
+      if (diagrams === 2) {
+        const draft = JSON.parse(output);
+        draft.evidence[0].quote =
+          "Это замечание проверяющего, а не цитата из урока.";
+        return JSON.stringify(draft);
+      }
+      if (diagrams === 3)
+        assert.match(input.feedback.join(" "), /точная цитата/);
+      return output;
+    };
+    const diagram = await createLearningDiagram(
+      f.db,
+      "a",
+      "algebra-l0",
+      "Покажи схему",
+    );
+    assert.equal(diagram.reviewed, true);
+    assert.equal(diagrams, 3);
+    assert.equal(reviews, 2);
+  } finally {
+    DemoAIProvider.prototype.complete = complete;
     f.close();
   }
 });

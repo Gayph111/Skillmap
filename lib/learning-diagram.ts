@@ -15,6 +15,7 @@ import {
 import { requestedModel } from "./ai-settings";
 import { HttpError } from "./auth";
 import { generationBudget } from "./generation-budget";
+import { AIContractError } from "./ai-contract";
 export async function createLearningDiagram(
   db: DB,
   userId: string,
@@ -24,63 +25,91 @@ export async function createLearningDiagram(
 ): Promise<SavedDiagram> {
   const lesson = await accessibleLesson(db, lessonId, userId);
   await requireUnlocked(db, lesson, userId);
-  const source = lesson.content.slice(0, 18000);
+  const source = String(lesson.content || "").slice(0, 18000);
+  if (!source.trim())
+    throw new HttpError(409, "Сначала подготовьте материал урока.");
   let feedback: string[] = [];
+  let previousDraft: unknown = null;
+  const sourceExcerpts = source
+    .split(/\n+/)
+    .flatMap((line) => line.match(/.{1,450}/gu) || [])
+    .filter((line) => line.trim().length >= 8);
   const remaining = generationBudget();
-  for (let pass = 0; pass < 2; pass++) {
-    const result = await aiWithFallback(
-      "diagram",
-      {
-        request: request.slice(0, 1000),
-        recentQuestions: history
-          .filter((m) => m.role === "user")
-          .slice(-3)
-          .map((m) => String(m.content).slice(0, 500)),
-        lesson: { title: lesson.title, content: source },
-        cards: quickCards(lesson.content),
-        feedback,
-        requestTimeoutMs: remaining(),
-        schema: z.toJSONSchema(diagramDraftSchema),
-      },
-      true,
-      diagramDraftSchema,
-    );
-    const draft = diagramDraftSchema.parse(JSON.parse(result.content));
-    feedback = diagramGroundingIssues(draft, source);
-    if (!feedback.length) {
-      const review = await aiWithFallback(
-        "diagram_review",
+  for (let pass = 0; pass < 3; pass++) {
+    try {
+      const result = await aiWithFallback(
+        "diagram",
         {
-          request,
+          request: request.slice(0, 1000),
           recentQuestions: history
             .filter((m) => m.role === "user")
             .slice(-3)
             .map((m) => String(m.content).slice(0, 500)),
-          source,
-          diagram: draft,
-          requestTimeoutMs: remaining(45000),
-          schema: z.toJSONSchema(diagramReviewSchema),
+          lesson: { title: lesson.title, content: source },
+          sourceExcerpts,
+          previousDraft,
+          cards: quickCards(lesson.content),
+          feedback,
+          requestTimeoutMs: remaining(),
+          schema: z.toJSONSchema(diagramDraftSchema),
         },
         true,
-        diagramReviewSchema,
+        diagramDraftSchema,
       );
-      const judgment = diagramReviewSchema.parse(JSON.parse(review.content));
-      if (!judgment.approved || judgment.issues.length)
-        feedback = judgment.issues.length
-          ? judgment.issues
-          : ["Уточните смысл и направление связей."];
+      const draft = diagramDraftSchema.parse(JSON.parse(result.content));
+      previousDraft = draft;
+      feedback = diagramGroundingIssues(draft, source);
+      if (!feedback.length) {
+        const review = await aiWithFallback(
+          "diagram_review",
+          {
+            request,
+            recentQuestions: history
+              .filter((m) => m.role === "user")
+              .slice(-3)
+              .map((m) => String(m.content).slice(0, 500)),
+            source,
+            diagram: draft,
+            requestTimeoutMs: remaining(45000),
+            schema: z.toJSONSchema(diagramReviewSchema),
+          },
+          true,
+          diagramReviewSchema,
+        );
+        const judgment = diagramReviewSchema.parse(JSON.parse(review.content));
+        if (!judgment.approved || judgment.issues.length)
+          feedback = judgment.issues.length
+            ? judgment.issues
+            : ["Уточните смысл и направление связей."];
+      }
+      if (feedback.length) {
+        console.warn("Diagram quality rejected", {
+          pass: pass + 1,
+          issues: feedback,
+        });
+        continue;
+      }
+      const { evidence: _evidence, ...diagram } = draft;
+      return {
+        ...diagramSchema.parse(diagram),
+        id: randomUUID(),
+        lessonId,
+        sourceHash: contentHash(lesson.content),
+        provider: result.provider,
+        requestedModel: requestedModel("diagram"),
+        reviewed: true,
+      };
+    } catch (e) {
+      if (!(e instanceof AIContractError)) throw e;
+      feedback = e.issues
+        .map((issue) => `${issue.path}: ${issue.message}`.slice(0, 300))
+        .slice(0, 8);
+      previousDraft = e.candidate;
+      console.warn("Diagram structure rejected", {
+        pass: pass + 1,
+        issues: feedback,
+      });
     }
-    if (feedback.length) continue;
-    const { evidence: _evidence, ...diagram } = draft;
-    return {
-      ...diagramSchema.parse(diagram),
-      id: randomUUID(),
-      lessonId,
-      sourceHash: contentHash(lesson.content),
-      provider: result.provider,
-      requestedModel: requestedModel("diagram"),
-      reviewed: true,
-    };
   }
   throw new HttpError(
     422,
