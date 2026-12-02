@@ -103,6 +103,12 @@ export default function Application() {
     [activeId, setActiveId] = useState("");
   async function refresh() {
     const m = await openWorkspace();
+    if (m.requiresAccount) {
+      location.replace(
+        "/auth?next=" + encodeURIComponent(location.pathname + location.search),
+      );
+      return;
+    }
     setMe(m);
     if (m.user) {
       const participation = await api("experiments/me");

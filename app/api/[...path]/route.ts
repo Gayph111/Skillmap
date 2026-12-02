@@ -1,5 +1,5 @@
 import { topicSupport } from "@/lib/topic-support";
-import { registerAccount, signInAccount } from "@/lib/accounts";
+import { registerAccount, signInAccount, isRegistered } from "@/lib/accounts";
 import { knowledgeGraph, forecastExercises } from "@/lib/knowledge-engine";
 import {
   researchRole,
@@ -29,7 +29,11 @@ import {
   publishCurriculum,
   cancelGenerationJob,
 } from "@/lib/generation-jobs";
-import { withOperation, setActor } from "@/lib/operation-context";
+import {
+  withOperation,
+  setActor,
+  operationContext,
+} from "@/lib/operation-context";
 import { persistentRateLimit } from "@/lib/ai-gateway";
 import { personalUI, uiHistory } from "@/lib/personal-ui";
 import {
@@ -51,7 +55,7 @@ import {
   diagnosticNext,
 } from "@/lib/intake";
 import { russianError } from "@/lib/ru";
-import { database, json } from "@/lib/db";
+import { database, json, withDatabaseRequest } from "@/lib/db";
 import { saveAssessment } from "@/lib/assessment-service";
 import { buildDailyPlan } from "@/lib/planning";
 import { didaptOverview, didaptPost } from "@/lib/didapt-api";
@@ -158,14 +162,36 @@ function failure(error: unknown) {
       400,
     );
   }
+  const reference = operationContext.getStore()?.traceId || randomUUID();
+  const code = (error as { code?: unknown })?.code;
+  const transient =
+    (typeof code === "string" &&
+      /^(08|53|57|ECONN|ETIMEDOUT|EPIPE)/.test(code)) ||
+    (error instanceof Error &&
+      /connection.*(?:terminated|closed|timeout|error)|timeout.*connect|query read timeout|fetch failed/i.test(
+        error.message,
+      ));
   console.error("SkillMap API error", {
     type: error instanceof Error ? error.name : "unknown",
+    code:
+      typeof code === "string" && /^[A-Z0-9_]{1,32}$/.test(code) ? code : null,
+    reference,
+    frames:
+      error instanceof Error
+        ? error.stack
+            ?.split("\n")
+            .filter((line) => /^\s*at /.test(line))
+            .slice(0, 5)
+        : [],
   });
   return respond(
     {
-      error: "Не удалось выполнить запрос. Попробуйте ещё раз.",
+      error: transient
+        ? "Не удалось подключиться к базе. Повторите запрос — сервер попробует подключиться заново."
+        : "Не удалось выполнить запрос. Попробуйте ещё раз.",
+      reference,
     },
-    500,
+    transient ? 503 : 500,
   );
 }
 function checkCodexHost(request: Request) {
@@ -532,6 +558,11 @@ async function postRoute(request: Request, context: Context) {
     const input: any = await limitedJSON(request);
     const db = await database();
     if (p[0] === "workspace") {
+      if (process.env.REQUIRE_ACCOUNT === "true") {
+        const existing = await currentUser();
+        if (!isRegistered(existing))
+          return respond({ user: null, requiresAccount: true });
+      }
       await persistentRateLimit(
         db,
         "workspace:" + (request.headers.get("x-forwarded-for") || "local"),
@@ -1340,8 +1371,12 @@ async function limitedJSON(request: Request) {
   }
 }
 export async function GET(request: Request, context: Context) {
-  return withOperation({}, () => getRoute(request, context));
+  return withOperation({}, () =>
+    withDatabaseRequest(() => getRoute(request, context)),
+  );
 }
 export async function POST(request: Request, context: Context) {
-  return withOperation({}, () => postRoute(request, context));
+  return withOperation({}, () =>
+    withDatabaseRequest(() => postRoute(request, context)),
+  );
 }

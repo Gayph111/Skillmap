@@ -6,6 +6,11 @@ import { Pool, PoolClient, types as pgTypes } from "pg";
 import { Pool as NeonPool, types as neonTypes } from "@neondatabase/serverless";
 import type { Row } from "./types";
 import { migrate } from "./migrations";
+import {
+  initializeDatabase,
+  disposeDatabase,
+  type DatabaseLifecycle,
+} from "./database-lifecycle";
 pgTypes.setTypeParser(20, (value) => Number(value));
 neonTypes.setTypeParser(20, (value) => Number(value));
 export interface DB {
@@ -38,6 +43,7 @@ function pgAdapter(pool: Pool | PoolClient): DB {
         "connect" in pool
           ? await (pool as Pool).connect()
           : (pool as PoolClient);
+      let failed: Error | undefined;
       try {
         await client.query("BEGIN");
         const scoped = pgAdapter(client);
@@ -45,10 +51,16 @@ function pgAdapter(pool: Pool | PoolClient): DB {
         await client.query("COMMIT");
         return result;
       } catch (e) {
-        await client.query("ROLLBACK");
+        failed =
+          e instanceof Error ? e : new Error("Database transaction failed");
+        try {
+          await client.query("ROLLBACK");
+        } catch {
+          /* Discard broken clients and preserve the original error. */
+        }
         throw e;
       } finally {
-        if ("connect" in pool) client.release();
+        if ("connect" in pool) client.release(failed);
       }
     },
   };
@@ -99,94 +111,111 @@ function sqliteAdapter(file: DatabaseSync): DB {
   return adapter;
 }
 const globalDb = globalThis as unknown as {
-  skillmapDb?: Promise<DB>;
-  skillmapMigration3?: Promise<void>;
+  skillmapDatabaseState?: DatabaseLifecycle;
 };
+const requestDatabase = new AsyncLocalStorage<DatabaseLifecycle>();
+export async function withDatabaseRequest<T>(
+  work: () => Promise<T>,
+): Promise<T> {
+  if (
+    process.env.VERCEL !== "1" ||
+    !process.env.DATABASE_URL?.startsWith("postgres") ||
+    requestDatabase.getStore()
+  )
+    return work();
+  const state: DatabaseLifecycle = {};
+  return requestDatabase.run(state, async () => {
+    try {
+      return await work();
+    } finally {
+      try {
+        await disposeDatabase(state);
+      } catch {
+        console.warn("PostgreSQL request cleanup interrupted");
+      }
+    }
+  });
+}
 export async function database(): Promise<DB> {
   const active = transactionScope.getStore();
   if (active) return active;
-  if (
-    process.env.VERCEL === "1" &&
-    !process.env.DATABASE_URL?.startsWith("postgres")
-  )
+  const postgres = !!process.env.DATABASE_URL?.startsWith("postgres");
+  if (process.env.VERCEL === "1" && !postgres)
     throw Error("Vercel requires an external PostgreSQL DATABASE_URL.");
-  const automaticMigrations =
+  const automatic =
     process.env.RUN_MIGRATIONS === "true" ||
     (process.env.RUN_MIGRATIONS !== "false" && process.env.VERCEL !== "1");
-  if (!globalDb.skillmapDb)
-    globalDb.skillmapDb = (async () => {
-      let db: DB;
-      const schema = readFileSync(
-        path.join(process.cwd(), "db/schema.sql"),
-        "utf8",
-      );
-      if (process.env.DATABASE_URL?.startsWith("postgres")) {
-        const Driver = new URL(process.env.DATABASE_URL).hostname.endsWith(
+  const state =
+    requestDatabase.getStore() || (globalDb.skillmapDatabaseState ??= {});
+  return initializeDatabase(
+    state,
+    async () => {
+      if (postgres) {
+        const Driver = new URL(process.env.DATABASE_URL!).hostname.endsWith(
           ".neon.tech",
         )
           ? NeonPool
           : Pool;
         const pool = new Driver({
           connectionString:
-            automaticMigrations && process.env.DATABASE_URL_UNPOOLED
+            automatic && process.env.DATABASE_URL_UNPOOLED
               ? process.env.DATABASE_URL_UNPOOLED
               : process.env.DATABASE_URL,
           max: 3,
-          connectionTimeoutMillis: 10000,
-          idleTimeoutMillis: 20000,
-          query_timeout: 30000,
-          statement_timeout: 25000,
+          connectionTimeoutMillis: 15000,
+          idleTimeoutMillis: 5000,
+          query_timeout: 25000,
+          statement_timeout: 20000,
         }) as unknown as Pool;
         pool.on("connect", (client) =>
-          client.on("error", () => {
-            console.warn("PostgreSQL connection interrupted");
-          }),
+          client.on("error", () =>
+            console.warn("PostgreSQL connection interrupted"),
+          ),
         );
-        pool.on("error", () => {
-          console.warn("PostgreSQL idle connection interrupted");
-        });
-        db = pgAdapter(pool);
-        if (automaticMigrations)
-          await db.tx(async (tx) => {
-            await tx.run("SET LOCAL client_min_messages=warning");
-            await tx.get("SELECT pg_advisory_xact_lock(735100)");
-            for (const statement of schema.split(";").filter((s) => s.trim()))
-              await tx.run(statement);
-          });
-      } else {
-        const filePath =
-          process.env.SQLITE_PATH ||
-          path.join(process.cwd(), "data/skillmap.db");
-        mkdirSync(path.dirname(filePath), { recursive: true });
-        const file = new DatabaseSync(filePath);
-        file.exec(
-          "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;",
+        pool.on("error", () =>
+          console.warn("PostgreSQL idle connection interrupted"),
         );
-        file.exec(schema);
-        db = sqliteAdapter(file);
+        state.dispose = () => pool.end();
+        return pgAdapter(pool);
       }
-      return db;
-    })();
-  const db = await globalDb.skillmapDb;
-  if (!globalDb.skillmapMigration3)
-    globalDb.skillmapMigration3 = db.tx((tx) =>
-      (async () => {
-        if (process.env.DATABASE_URL?.startsWith("postgres"))
-          await tx.get("SELECT pg_advisory_xact_lock(735100)");
-        if (automaticMigrations) {
-          if (process.env.DATABASE_URL?.startsWith("postgres"))
-            await tx.run("SET LOCAL client_min_messages=warning");
-          await migrate(tx, !!process.env.DATABASE_URL?.startsWith("postgres"));
-        } else if (
-          !(await tx.get(
+      const filePath =
+        process.env.SQLITE_PATH || path.join(process.cwd(), "data/skillmap.db");
+      mkdirSync(path.dirname(filePath), { recursive: true });
+      const file = new DatabaseSync(filePath);
+      file.exec(
+        "PRAGMA foreign_keys=ON; PRAGMA journal_mode=WAL; PRAGMA busy_timeout=5000;",
+      );
+      file.exec(
+        readFileSync(path.join(process.cwd(), "db/schema.sql"), "utf8"),
+      );
+      return sqliteAdapter(file);
+    },
+    async (db) => {
+      if (!automatic) {
+        if (
+          !(await db.get(
             "SELECT version FROM schema_migrations WHERE version=11",
           ))
         )
           throw Error("Apply the database migrations before serving requests.");
-      })(),
-    );
-  await globalDb.skillmapMigration3;
-  return db;
+        return;
+      }
+      await db.tx(async (tx) => {
+        if (postgres) {
+          await tx.get("SELECT pg_advisory_xact_lock(735100)");
+          await tx.run("SET LOCAL client_min_messages=warning");
+          for (const statement of readFileSync(
+            path.join(process.cwd(), "db/schema.sql"),
+            "utf8",
+          )
+            .split(";")
+            .filter((s) => s.trim()))
+            await tx.run(statement);
+        }
+        await migrate(tx, postgres);
+      });
+    },
+  );
 }
 export const json = (s: string | null | undefined, fallback: any = {}) => {
   try {
