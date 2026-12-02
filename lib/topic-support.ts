@@ -81,17 +81,19 @@ export function topicSupport(goal: string): TopicSupport {
       t,
       score: Math.max(
         ...t.aliases.map((alias) => {
-          const a = words(alias);
+          const a = words(alias),
+            exact = normalized(alias);
           if (!a.length || !tokens.length) return 0;
+          if(t.broad && tokens.length>a.length+1)return 0;
+          if (text === exact) return 100 + a.length;
+          if ((" " + text + " ").includes(" " + exact + " "))
+            return 75 + a.length;
           const covered = a.filter((w) => tokens.includes(w)).length;
-          return covered === a.length &&
-            (!t.broad || tokens.length <= a.length + 1)
-            ? a.length / tokens.length
-            : 0;
+          return covered === a.length && (t.broad || a.length/tokens.length>=0.65) ? 50 + a.length / tokens.length : 0;
         }),
       ),
     }))
-    .filter((x) => x.score >= 0.65)
+    .filter((x) => x.score >= 50)
     .sort((a, b) => b.score - a.score || Number(a.t.broad) - Number(b.t.broad))
     .slice(0, 3)
     .map((x) => ({ id: x.t.id, title: x.t.title, family: x.t.family }));
@@ -100,14 +102,14 @@ export function topicSupport(goal: string): TopicSupport {
         ...base,
         matches,
         status: "supported",
-        label: "Проверено по каталогу тем",
+        label: "Направление есть в каталоге курсов",
         description:
-          "Тема есть в каталоге: доступны объяснения и проверяемые упражнения. Содержание курса дополнительно проходит автоматическую проверку; наличие в каталоге не заменяет предметную экспертизу.",
+          "В каталоге есть полноценное направление обучения: программа будет состоять из связанных уроков, объяснений и практики. Содержание курса дополнительно проходит автоматическую проверку; наличие в каталоге не заменяет предметную экспертизу.",
       }
     : {
         ...base,
         status: "exploratory",
-        label: "Новая тема — обучение возможно",
+        label: "Новое направление — обучение возможно",
         description:
           "Точного совпадения в каталоге пока нет. ИИ сначала уточнит цель и составит программу. Если материал нельзя надёжно проверить, курс потребует дополнительной проверки.",
       };

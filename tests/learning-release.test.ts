@@ -27,15 +27,15 @@ delete process.env.DATABASE_URL;
 process.env.RUN_MIGRATIONS = "true";
 process.env.AI_PROVIDER = "demo";
 process.env.DIDAPT_V2_ENABLED = "true";
-test("924 catalogue topics distinguish supported, exploratory and unsupported goals", () => {
-  assert.equal(topicCatalog.length, 924);
-  assert.equal(new Set(topicCatalog.map((t) => t.id)).size, 924);
+test("1316 course catalogue programmes distinguish supported, exploratory and unsupported goals", () => {
+  assert.equal(topicCatalog.length, 1316);
+  assert.equal(new Set(topicCatalog.map((t) => t.id)).size, 1316);
   for (const goal of [
     "Физка ОГЭ",
     "Хочу изучить Python с нуля",
-    "Проценты",
+    "Математика ОГЭ",
     "Русский язык",
-    "Линейные уравнения",
+    "Шахматы для начинающих",
   ])
     assert.equal(topicSupport(goal).status, "supported", goal);
   assert.equal(

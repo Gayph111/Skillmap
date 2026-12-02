@@ -58,6 +58,16 @@ import {
 import { russianError } from "@/lib/ru";
 import { database, json, withDatabaseRequest } from "@/lib/db";
 import { saveAssessment } from "@/lib/assessment-service";
+import {
+  ensureLessonConsistency,
+  alignedExercises,
+  prepareExerciseGate,
+  acknowledgeBridge,
+  conceptsFor,
+  glossaryView,
+  conceptEvent,
+  consistencyInspector,
+} from "@/lib/learning-consistency";
 import { buildDailyPlan } from "@/lib/planning";
 import { didaptOverview, didaptPost } from "@/lib/didapt-api";
 import { latestAdaptation } from "@/lib/didapt-runtime";
@@ -411,12 +421,55 @@ async function getRoute(request: Request, context: Context) {
         await Promise.all(cs.map((c) => courseView(db, c.id, user.id))),
       );
     }
+    if (p[0] === "learning-consistency") {
+      const params = new URL(request.url).searchParams;
+      if (params.get("micro")) {
+        const lesson = await accessibleLesson(
+          db,
+          params.get("lesson") || "",
+          user.id,
+        );
+        await requireUnlocked(db, lesson, user.id);
+        const { microPrerequisites } = await import("@/lib/study-service");
+        return respond(
+          await microPrerequisites(
+            db,
+            user.id,
+            lesson,
+            z
+              .enum(["prediction", "mistake", "recall"])
+              .parse(params.get("micro")),
+          ),
+        );
+      }
+      if (params.get("exercise")) {
+        const exercise = await db.get(
+          "SELECT * FROM exercises WHERE id=? AND (user_id IS NULL OR user_id=?)",
+          [params.get("exercise"), user.id],
+        );
+        if (!exercise) throw new HttpError(404, "Задание не найдено.");
+        const lesson = await accessibleLesson(db, exercise.lesson_id, user.id);
+        await requireUnlocked(db, lesson, user.id);
+        await ensureLessonConsistency(db, user.id, lesson);
+        return respond(
+          await prepareExerciseGate(db, user.id, lesson, exercise),
+        );
+      }
+      const courseId = params.get("course") || "";
+      await accessibleCourse(db, courseId, user.id);
+      return respond(await glossaryView(db, user.id, courseId));
+    }
     if (p[0] === "lessons" && p[1]) {
       const lesson = await accessibleLesson(db, p[1], user.id);
       const course = await requireUnlocked(db, lesson, user.id);
-      const exercises = await db.all(
-        "SELECT * FROM exercises WHERE lesson_id=? AND (user_id IS NULL OR user_id=?) AND adaptation_id IS NULL AND phase IS NULL ORDER BY CASE WHEN user_id IS NULL THEN 0 ELSE 1 END,id",
-        [lesson.id, user.id],
+      await ensureLessonConsistency(db, user.id, lesson);
+      const exercises = await alignedExercises(
+        db,
+        lesson,
+        await db.all(
+          "SELECT * FROM exercises WHERE lesson_id=? AND (user_id IS NULL OR user_id=?) AND adaptation_id IS NULL AND phase IS NULL ORDER BY CASE WHEN user_id IS NULL THEN 0 ELSE 1 END,id",
+          [lesson.id, user.id],
+        ),
       );
       const components = await db.all(
         "SELECT g.*,di.action,di.problem,di.rationale,di.confidence,di.before_metrics FROM generated_learning_components g JOIN didapt_interventions di ON di.id=g.intervention_id WHERE di.user_id=? AND di.skill_id=? AND g.active=1 AND di.engine_version=1 ORDER BY g.created_at DESC LIMIT 1",
@@ -720,13 +773,73 @@ async function postRoute(request: Request, context: Context) {
       );
       return respond(await generationJobView(db, user.id, id));
     }
+    if (p[0] === "learning-consistency") {
+      const a = z
+        .object({
+          action: z.enum(["ack", "explain", "confused"]),
+          bridgeId: z.string().optional(),
+          courseId: z.string().optional(),
+          lessonId: z.string().optional(),
+          conceptId: z.string().optional(),
+        })
+        .strict()
+        .parse(input);
+      if (a.action === "ack")
+        return respond(await acknowledgeBridge(db, user.id, a.bridgeId || ""));
+      const lesson = await accessibleLesson(db, a.lessonId || "", user.id);
+      await requireUnlocked(db, lesson, user.id);
+      if (a.courseId !== lesson.course_id)
+        throw new HttpError(400, "Понятие относится к другому курсу.");
+      const concept = (await conceptsFor(db, lesson.course_id)).find(
+        (c) => c.id === a.conceptId,
+      );
+      if (!concept) throw new HttpError(404, "Понятие не найдено.");
+      await db.tx((tx) =>
+        conceptEvent(
+          tx,
+          user.id,
+          lesson.course_id,
+          concept.id,
+          a.action === "confused" ? "confused" : "explained",
+          crypto.randomUUID(),
+          { lessonId: lesson.id },
+        ),
+      );
+      if (a.action === "confused") {
+        const id = crypto.randomUUID(),
+          body = {
+            title: concept.title,
+            definition: concept.definition,
+            explanation: concept.simpleExplanation,
+            example: concept.example,
+          };
+        await db.run(
+          "INSERT INTO knowledge_bridges(id,user_id,course_id,concept_id,lesson_id,body,status,created_at) VALUES(?,?,?,?,?,?,?,?)",
+          [
+            id,
+            user.id,
+            lesson.course_id,
+            concept.id,
+            lesson.id,
+            JSON.stringify(body),
+            "offered",
+            Date.now(),
+          ],
+        );
+        return respond({
+          bridge: { id, body },
+          lessonId: lesson.id,
+          prompt: `Разбери понятие «${concept.title}» простыми словами с новым примером. Помоги вернуться к текущему уроку.`,
+        });
+      }
+      return respond({ state: "EXPLAINED" });
+    }
     if (p[0] === "didapt-v2")
       return respond(await didaptPost(db, user.id, p, input));
     if (p[0] === "lessons" && p[1] && p[2] === "experience") {
       z.object({}).strict().parse(input);
       const lesson = await accessibleLesson(db, p[1], user.id);
       await requireUnlocked(db, lesson, user.id);
-      rateLimit(`experience:${user.id}`, 8);
       return respond(await prepareExperience(db, lesson, user.id));
     }
     if (p[0] === "lessons" && p[1] && p[2] === "study")

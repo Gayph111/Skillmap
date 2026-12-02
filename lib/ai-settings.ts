@@ -10,6 +10,9 @@ export function reasoningEffort(role: string): "low" | "medium" | "high" {
   if (configured === "low" || configured === "medium" || configured === "high")
     return configured;
   return [
+    "concept_registry",
+    "consistency_review",
+    "consistency_repair",
     "diagram",
     "diagram_review",
     "interactive",

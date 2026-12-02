@@ -23,6 +23,12 @@ import {
   type AdaptationFormat,
 } from "./didapt-spec";
 import { aiWithFallback, aiProvider } from "./ai";
+import {
+  ensureLessonConsistency,
+  knowledgeContext,
+  reviewConsistency,
+  exerciseBundle,
+} from "./learning-consistency";
 import { chooseStrategy, strategyContext } from "./strategy-selection";
 export async function proposeAdaptation(
   db: DB,
@@ -194,11 +200,6 @@ export async function prepareAdaptation(db: DB, userId: string, id: string) {
   )
     return latestAdaptation(db, userId, ad.lesson_id);
   let work = generating.get(id);
-  if (!work && generating.size >= 2)
-    throw new HttpError(
-      429,
-      "Сейчас готовятся другие объяснения. Повторите чуть позже; обычная практика доступна.",
-    );
   if (!work) {
     work = (async () => {
       const lesson = (await db.get("SELECT * FROM lessons WHERE id=?", [
@@ -208,6 +209,8 @@ export async function prepareAdaptation(db: DB, userId: string, id: string) {
         "SELECT e.* FROM exercises e JOIN exercise_attempts a ON a.exercise_id=e.id WHERE a.id=? AND a.user_id=?",
         [ad.trigger_attempt, userId],
       );
+      await ensureLessonConsistency(db, userId, lesson);
+      const learningConsistency = await knowledgeContext(db, userId, lesson);
       const original =
         attempt ||
         (await db.get(
@@ -293,15 +296,6 @@ export async function prepareAdaptation(db: DB, userId: string, id: string) {
         } catch {}
       } else if (pref.allowAI && aiProvider().name !== "demo") {
         const permit = await db.tx(async (tx) => {
-          const count = await tx.get(
-            "SELECT COUNT(*) AS n FROM didapt_generation_log WHERE user_id=? AND created_at>?",
-            [userId, Date.now() - 86400000],
-          );
-          const configured = Number(process.env.DIDAPT_AI_DAILY_LIMIT || 8);
-          const limit = Number.isFinite(configured)
-            ? Math.max(0, Math.min(20, Math.floor(configured)))
-            : 8;
-          if ((count?.n || 0) >= limit) return null;
           const logId = randomUUID();
           await tx.run(
             "INSERT INTO didapt_generation_log(id,user_id,skill_id,status,provider,latency_ms,created_at) VALUES(?,?,?,?,?,?,?)",
@@ -324,6 +318,7 @@ export async function prepareAdaptation(db: DB, userId: string, id: string) {
                 "adaptation",
                 {
                   module: "GPT6ASTRA",
+                  learningConsistency,
                   goal: base.learning_objective,
                   format: base.component_type,
                   sources: sources.map((s) => ({
@@ -374,6 +369,30 @@ export async function prepareAdaptation(db: DB, userId: string, id: string) {
         } else status = "budget-fallback";
       }
       spec = validateAdaptiveSpec(spec, ex, lesson.skill_id, base.source_ids);
+      let aligned = await reviewConsistency(
+        db,
+        userId,
+        lesson,
+        { theory: lesson.content, exercises: [exerciseBundle(original)] },
+        "adaptation",
+        spec,
+      );
+      if (!aligned.approved) {
+        spec = base;
+        aligned = await reviewConsistency(
+          db,
+          userId,
+          lesson,
+          { theory: lesson.content, exercises: [exerciseBundle(original)] },
+          "adaptation",
+          base,
+        );
+      }
+      if (!aligned.approved)
+        throw new HttpError(
+          422,
+          "Дополнительное объяснение не согласовано с понятиями урока. Обычная практика доступна.",
+        );
       await recordTrace(
         db,
         "AI Generator",

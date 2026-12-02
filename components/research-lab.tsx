@@ -1,6 +1,7 @@
 "use client";
 import { useCallback, useEffect, useState } from "react";
 import { api, openWorkspace, RichText } from "./ui";
+import { ConsistencyInspector } from "./consistency-inspector";
 import type { Row } from "@/lib/types";
 const featureLabels: Record<string, string> = {
   neuralProfile: "Учебный профиль",
@@ -216,6 +217,7 @@ export function ResearchLab() {
             ["sessions", "Эксперименты"],
             ["engine", "Работа движка"],
             ["curriculum", "Программы и версии"],
+            ["consistency", "Целостность обучения"],
           ].map(([key, title]) => (
             <button
               key={key}
@@ -226,6 +228,9 @@ export function ResearchLab() {
             </button>
           ))}
         </nav>
+        {tab === "consistency" && (
+          <ConsistencyInspector data={lab?.consistency} />
+        )}
         {tab === "sessions" && (
           <>
             <div className="section-heading">

@@ -8,6 +8,18 @@ import type { Row } from "./types";
 import { HttpError } from "./auth";
 import { aiWithFallback } from "./ai";
 import {
+  ensureLessonConsistency,
+  knowledgeContext,
+  reviewConsistency,
+  lessonConceptEvent,
+  persistAlignment,
+  lceHash,
+  exerciseBundle,
+  requiredConceptGate,
+  conceptEvent,
+} from "./learning-consistency";
+import type { ConsistencyBundle } from "./lce-contracts";
+import {
   accessibleLesson,
   requireUnlocked,
   parseExercise,
@@ -22,7 +34,7 @@ import {
 
 const hash = (l: Row) =>
   createHash("sha256")
-    .update(`active-v1:${l.title}:${l.content}`)
+    .update(`active-v2-lce:${l.title}:${l.content}`)
     .digest("hex");
 async function cached(db: DB, lesson: Row) {
   const row = await db.get(
@@ -59,6 +71,7 @@ export async function studyView(db: DB, lesson: Row, userId: string) {
 }
 const preparing = new Map<string, Promise<void>>();
 export async function prepareExperience(db: DB, lesson: Row, userId: string) {
+  await ensureLessonConsistency(db, userId, lesson);
   if (!(await cached(db, lesson))) {
     const key = `${lesson.id}:${hash(lesson)}`;
     let work = preparing.get(key);
@@ -73,44 +86,53 @@ export async function prepareExperience(db: DB, lesson: Row, userId: string) {
           [lesson.id],
         );
         if (!raw) throw new HttpError(404, "Для урока пока нет задания.");
-        const result = await aiWithFallback(
-          "lesson",
-          {
-            lesson: { title: lesson.title, content: lesson.content },
-            course,
-            exercise: parseExercise(raw),
-            sourceCards: quickCards(lesson.content),
-            labKind: labFor(lesson as any, course as any),
-            schema: z.toJSONSchema(experienceSchema),
-          },
-          true,
-          experienceSchema,
-        );
-        let output: unknown;
-        try {
-          output = JSON.parse(result.content);
-        } catch {
-          throw new HttpError(
-            503,
-            "Наставник не смог подготовить задания. Конспект и основная практика доступны; подготовку можно повторить.",
+        let pack: z.infer<typeof experienceSchema> | undefined,
+          provider = "",
+          feedback: string[] = [];
+        for (let pass = 0; pass < 2; pass++) {
+          const result = await aiWithFallback(
+            "lesson",
+            {
+              lesson: { title: lesson.title, content: lesson.content },
+              course,
+              exercise: parseExercise(raw),
+              sourceCards: quickCards(lesson.content),
+              labKind: labFor(lesson as any, course as any),
+              learningConsistency: await knowledgeContext(db, userId, lesson),
+              feedback,
+              requestTimeoutMs: 90000,
+              schema: z.toJSONSchema(experienceSchema),
+            },
+            true,
+            experienceSchema,
           );
+          const candidate = experienceSchema.parse(JSON.parse(result.content));
+          const checked = await reviewConsistency(
+            db,
+            userId,
+            lesson,
+            experienceBundle(lesson, candidate),
+            "active",
+            candidate,
+          );
+          if (checked.approved) {
+            pack = candidate;
+            provider = result.provider;
+            break;
+          }
+          feedback = [
+            ...checked.errors,
+            ...checked.report.violations.map((v) => v.detail),
+          ];
         }
-        const parsed = experienceSchema.safeParse(output);
-        if (!parsed.success)
+        if (!pack)
           throw new HttpError(
-            503,
-            "Задания не прошли проверку качества. Конспект и основная практика доступны; подготовку можно повторить.",
+            422,
+            "Интерактивные задания требуют пояснения понятий. Конспект доступен; повторите подготовку.",
           );
-        const pack = parsed.data;
         await db.run(
           "INSERT INTO lesson_experiences(lesson_id,source_hash,config,provider,created_at) VALUES(?,?,?,?,?) ON CONFLICT(lesson_id) DO UPDATE SET source_hash=excluded.source_hash,config=excluded.config,provider=excluded.provider,created_at=excluded.created_at",
-          [
-            lesson.id,
-            hash(lesson),
-            JSON.stringify(pack),
-            result.provider,
-            Date.now(),
-          ],
+          [lesson.id, hash(lesson), JSON.stringify(pack), provider, Date.now()],
         );
         // A completed lesson may have acquired a source-only summary before its active version was ready.
         await db.run("UPDATE board_cards SET summary=? WHERE lesson_id=?", [
@@ -236,12 +258,22 @@ export async function studyAction(
     );
     return { pinned: a.pinned };
   }
+  if (a.action === "stage")
+    await db.tx((tx) => lessonConceptEvent(tx, userId, lesson, a.stage));
   const stored = a.action === "check" ? await cached(db, lesson) : null;
   if (
     a.action === "check" &&
     (!stored || a.answer >= stored.pack[a.kind].options.length)
   )
     throw new HttpError(409, "Сначала подготовьте задания урока.");
+  if (a.action === "check") {
+    const gate = await microPrerequisites(db, userId, lesson, a.kind);
+    if (!gate.ready)
+      throw new HttpError(
+        409,
+        "Сначала разберите короткое объяснение перед вопросом.",
+      );
+  }
   return db.tx(async (tx) => {
     const state = json(
       (
@@ -256,6 +288,30 @@ export async function studyAction(
     else {
       const q = stored!.pack[a.kind];
       const correct = q.answerIndex === a.answer;
+      const reviewed = await tx.get(
+        "SELECT report FROM lce_checks WHERE user_id=? AND lesson_id=? AND kind='active' AND status IN ('passed','repaired') ORDER BY created_at DESC LIMIT 1",
+        [userId, lesson.id],
+      );
+      const concepts =
+        json(reviewed?.report).assessments?.find(
+          (x: Row) => x.exerciseId === a.kind,
+        )?.requiredConcepts || [];
+      for (const id of concepts)
+        await conceptEvent(
+          tx,
+          userId,
+          lesson.course_id,
+          id,
+          "attempt",
+          crypto.randomUUID(),
+          {
+            score: correct ? 1 : 0,
+            hints: 0,
+            assisted: true,
+            exerciseId: `micro-${lesson.id}-${a.kind}`,
+            kind: "choice",
+          },
+        );
       feedback = {
         correct,
         explanation: q.explanation,
@@ -354,10 +410,110 @@ export async function activeExercise(
       userId,
     ],
   );
+  const check = await db.get(
+    "SELECT id,report FROM lce_checks WHERE user_id=? AND lesson_id=? AND kind='active' AND status IN ('passed','repaired') ORDER BY created_at DESC LIMIT 1",
+    [userId, lesson.id],
+  );
+  if (check)
+    await persistAlignment(
+      db,
+      userId,
+      lesson,
+      check.id,
+      json(check.report),
+      experienceBundle(lesson, pack),
+      { [kind]: id },
+    );
   return publicExercise(
     (await db.get("SELECT * FROM exercises WHERE id=? AND user_id=?", [
       id,
       userId,
     ]))!,
+  );
+}
+function experienceBundle(lesson: Row, pack: Row): ConsistencyBundle {
+  const exercises = ["prediction", "mistake", "recall"].map((key) => ({
+    id: key,
+    kind: "choice" as const,
+    prompt: pack[key].question,
+    options: pack[key].options,
+    answerJson: JSON.stringify(pack[key].options[pack[key].answerIndex]),
+    hint: "Примените объяснение урока.",
+    explanation: pack[key].explanation,
+    rubric: [],
+    difficulty: 0.3,
+  }));
+  return {
+    theory: lesson.content,
+    exercises: [
+      ...exercises,
+      {
+        id: "transfer",
+        kind: pack.transfer.kind,
+        prompt: pack.transfer.prompt,
+        options: pack.transfer.options,
+        answerJson: JSON.stringify(
+          pack.transfer.kind === "number"
+            ? Number(pack.transfer.answer)
+            : pack.transfer.answer,
+        ),
+        hint: pack.transfer.hint,
+        explanation: pack.transfer.explanation,
+        rubric: [],
+        difficulty: 0.5,
+      },
+      {
+        id: "teach",
+        kind: "explain",
+        prompt: pack.teachBack.prompt,
+        options: [],
+        answerJson: '""',
+        hint: "Объясните правило своим примером.",
+        explanation: "Примените правило урока.",
+        rubric: pack.teachBack.rubric,
+        difficulty: 0.4,
+      },
+    ],
+  };
+}
+export async function microPrerequisites(
+  db: DB,
+  userId: string,
+  lesson: Row,
+  kind: "prediction" | "mistake" | "recall",
+) {
+  const stored = await cached(db, lesson);
+  if (!stored) throw new HttpError(409, "Сначала подготовьте задания урока.");
+  let check = await db.get(
+    "SELECT report,candidate FROM lce_checks WHERE user_id=? AND lesson_id=? AND kind='active' AND status IN ('passed','repaired') ORDER BY created_at DESC LIMIT 1",
+    [userId, lesson.id],
+  );
+  if (!check || json(check.candidate).theory !== lesson.content) {
+    const checked = await reviewConsistency(
+      db,
+      userId,
+      lesson,
+      experienceBundle(lesson, stored.pack),
+      "active",
+      stored.pack,
+    );
+    if (!checked.approved)
+      throw new HttpError(
+        422,
+        "Вопросы требуют исправления. Повторите подготовку урока.",
+      );
+    check = { report: JSON.stringify(checked.report) };
+  }
+  const alignment = json(check.report).assessments.find(
+    (a: Row) => a.exerciseId === kind,
+  );
+  if (!alignment)
+    throw new HttpError(409, "Нет подтверждения соответствия вопроса теории.");
+  return requiredConceptGate(
+    db,
+    userId,
+    lesson,
+    alignment.requiredConcepts,
+    0.3,
   );
 }

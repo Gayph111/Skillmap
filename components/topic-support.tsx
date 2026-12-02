@@ -37,16 +37,25 @@ export function TopicSupport({
         </div>
       )}
       <details>
-        <summary>Посмотреть каталог · {topicCatalog.length} тем</summary>
+        <p>
+          Выберите направление целого курса. Отдельные понятия и навыки появятся
+          внутри его уроков.
+        </p>
+        <a href="/skillmap-course-topics.txt" download>
+          Скачать полный список направлений (TXT)
+        </a>
+        <summary>
+          Выбрать направление курса · {topicCatalog.length} программ
+        </summary>
         <label>
-          Найти тему
+          Найти направление
           <input
             value={search}
             onChange={(e) => {
               setSearch(e.target.value);
               setPage(0);
             }}
-            placeholder="Например, проценты или Python"
+            placeholder="Например, Python, шахматы или физика ОГЭ"
           />
         </label>
         <div className="topic-list">
@@ -63,8 +72,8 @@ export function TopicSupport({
           ))}
         </div>
         <p className="muted">
-          Найдено: {filtered.length}. Каталог описывает темы и форматы
-          упражнений, а не гарантирует результат обучения.
+          Найдено: {filtered.length}. Каталог описывает направления курсов и
+          форматы упражнений, а не гарантирует результат обучения.
         </p>
         <div className="wizard-actions">
           <button
@@ -81,7 +90,7 @@ export function TopicSupport({
             disabled={(page + 1) * 20 >= filtered.length}
             onClick={() => setPage((p) => p + 1)}
           >
-            Ещё темы
+            Ещё направления
           </button>
         </div>
       </details>

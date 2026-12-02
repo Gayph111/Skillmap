@@ -56,6 +56,9 @@ export function sanitizeAIInput(value: unknown): any {
   return value;
 }
 export function outputTokenLimit(role: string) {
+  if (role === "concept_registry" || role === "consistency_repair")
+    return 14000;
+  if (role === "consistency_review") return 7000;
   if (role === "interactive") return 10000;
   if (role === "diagram") return 5000;
   if (role === "interactive_review" || role === "diagram_review") return 2000;
@@ -195,17 +198,15 @@ export async function throughAIGateway<
           outputTokenLimit(role),
         day = new Date().toISOString().slice(0, 10),
         scopes = [
-          { key: "account", cap: limit("AI_ACCOUNT_DAILY_TOKENS", 1000000) },
+          { key: "account" },
           {
             key: "user:" + context.userId,
-            cap: limit("AI_USER_DAILY_TOKENS", 250000),
           },
           {
             key:
               context.budgetScope || context.courseId
                 ? "course:" + (context.budgetScope || context.courseId)
                 : "user-course:" + context.userId,
-            cap: limit("AI_COURSE_DAILY_TOKENS", 500000),
           },
         ];
       await db.tx(async (tx) => {
@@ -221,38 +222,15 @@ export async function throughAIGateway<
             [e.id],
           );
         }
-        const active = await tx.get(
-          "SELECT COUNT(*) AS n FROM ai_request_metrics WHERE status='running' AND lease_until>?",
-          [Date.now()],
-        );
-        if ((active?.n || 0) >= limit("AI_MAX_CONCURRENT", 3, 1, 12))
-          throw new GatewayError(
-            "capacity",
-            429,
-            "Сейчас ИИ выполняет другие задания. Сохранённая задача продолжится при повторной попытке.",
-          );
         for (const scope of scopes) {
           await tx.run(
             "INSERT INTO ai_budget_windows(scope_key,day_key) VALUES(?,?) ON CONFLICT(scope_key,day_key) DO NOTHING",
             [scope.key, day],
           );
-          const r = await tx.get(
-            "UPDATE ai_budget_windows SET requests=requests+1,reserved_tokens=reserved_tokens+? WHERE scope_key=? AND day_key=? AND used_tokens+reserved_tokens+?<=? AND requests<? RETURNING requests",
-            [
-              reserved,
-              scope.key,
-              day,
-              reserved,
-              scope.cap,
-              limit("AI_DAILY_REQUESTS", 80),
-            ],
+          await tx.run(
+            "UPDATE ai_budget_windows SET requests=requests+1,reserved_tokens=reserved_tokens+? WHERE scope_key=? AND day_key=?",
+            [reserved, scope.key, day],
           );
-          if (!r)
-            throw new GatewayError(
-              "daily_budget",
-              429,
-              "Дневной лимит ИИ исчерпан. Данные и текущий этап сохранены.",
-            );
         }
         await tx.run(
           "INSERT INTO ai_request_metrics(id,user_id,course_id,trace_id,role,model,provider,status,lease_until,created_at) VALUES(?,?,?,?,?,?,?,?,?,?)",

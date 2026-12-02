@@ -1,4 +1,5 @@
 import ExcelJS from "exceljs";
+import { consistencyInspector } from "./learning-consistency";
 import { json, type DB } from "./db";
 import { HttpError } from "./auth";
 import { requireResearcher } from "./experiment-policy";
@@ -517,6 +518,11 @@ export async function researchLab(
   );
   return {
     profiles,
+    consistency: await consistencyInspector(
+      db,
+      inspectorUserId,
+      subject?.course_id || filters.get("course") || undefined,
+    ),
     events: events.map((e) => ({
       ...e,
       input: json(e.input_summary),

@@ -17,6 +17,11 @@ import { requestedModel } from "./ai-settings";
 import { recordTrace } from "./system-traces";
 import { AIContractError } from "./ai-contract";
 import { generationBudget } from "./generation-budget";
+import {
+  ensureLessonConsistency,
+  knowledgeContext,
+  reviewConsistency,
+} from "./learning-consistency";
 export async function generateInteractive(
   db: DB,
   userId: string,
@@ -26,24 +31,18 @@ export async function generateInteractive(
 ) {
   const lesson = await accessibleLesson(db, lessonId, userId);
   await requireUnlocked(db, lesson, userId);
+  await ensureLessonConsistency(db, userId, lesson);
+  const learningConsistency = await knowledgeContext(db, userId, lesson);
   if (!lesson.content?.trim())
     throw new HttpError(409, "Сначала подготовьте материал урока.");
-  const count = await db.get(
-    "SELECT COUNT(*) AS n FROM personal_artifacts WHERE user_id=? AND created_at>?",
-    [userId, Date.now() - 86400000],
-  );
-  if (Number(count?.n || 0) >= 8)
-    throw new HttpError(
-      429,
-      "Сегодня уже создано восемь личных компонентов. Продолжите с сохранёнными.",
-    );
   const original = await db.get(
     "SELECT prompt FROM exercises WHERE lesson_id=? AND user_id IS NULL AND phase IS NULL ORDER BY id LIMIT 1",
     [lesson.id],
   );
   let feedback: string[] = [],
     source: InteractiveSource | undefined,
-    provider = "";
+    provider = "",
+    lceCheckId = "";
   const remaining = generationBudget();
   for (let pass = 0; pass < 2; pass++) {
     try {
@@ -61,6 +60,7 @@ export async function generateInteractive(
             .slice(-3)
             .map((m) => String(m.content).slice(0, 500)),
           feedback,
+          learningConsistency,
           requestTimeoutMs: remaining(),
           schema: z.toJSONSchema(interactiveSchema),
         },
@@ -79,6 +79,7 @@ export async function generateInteractive(
           source: lesson.content.slice(0, 18000),
           originalPrompt: original?.prompt || "",
           component: candidate,
+          learningConsistency,
           requestTimeoutMs: remaining(45000),
           schema: z.toJSONSchema(interactiveReviewSchema),
         },
@@ -98,6 +99,40 @@ export async function generateInteractive(
         });
         continue;
       }
+      const check = candidate.check;
+      const aligned = await reviewConsistency(
+        db,
+        userId,
+        lesson,
+        {
+          theory: lesson.content,
+          exercises: [
+            {
+              id: "check",
+              kind: check.kind,
+              prompt: check.prompt,
+              options: check.options,
+              answerJson: JSON.stringify(
+                check.kind === "number" ? Number(check.answer) : check.answer,
+              ),
+              hint: "Примените правило урока.",
+              explanation: check.explanation,
+              rubric: [],
+              difficulty: 0.5,
+            },
+          ],
+        },
+        "interactive",
+        candidate,
+      );
+      if (!aligned.approved) {
+        feedback = [
+          ...aligned.errors,
+          ...aligned.report.violations.map((v) => v.detail),
+        ];
+        continue;
+      }
+      lceCheckId = aligned.id;
       source = candidate;
       provider = generated.provider;
       break;
@@ -170,6 +205,7 @@ export async function generateInteractive(
           code: "parsed",
           review: "passed",
           assessment: "separate-server-check",
+          lceCheckId,
           sourceHash: config.sourceHash,
         }),
         Date.now(),

@@ -1,0 +1,506 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { DatabaseSync } from "node:sqlite";
+import { readFileSync } from "node:fs";
+import type { DB } from "../lib/db";
+import { migrate } from "../lib/migrations";
+import { DemoAIProvider } from "../lib/ai";
+import {
+  registryErrors,
+  alignmentErrors,
+  saveConcepts,
+  conceptEvent,
+  prepareExerciseGate,
+  acknowledgeBridge,
+  ensureLessonConsistency,
+  repairAndReview,
+  glossaryView,
+  lceHash,
+} from "../lib/learning-consistency";
+import type {
+  CourseConcept,
+  ConsistencyBundle,
+  ConsistencyReview,
+} from "../lib/lce-contracts";
+import { topicCatalog, topicSupport } from "../lib/topic-support";
+process.env.AI_PROVIDER = "demo";
+async function fixture() {
+  const file = new DatabaseSync(":memory:");
+  file.exec("PRAGMA foreign_keys=ON");
+  file.exec(readFileSync("db/schema.sql", "utf8"));
+  let depth = 0;
+  const db: DB = {
+    async all(s, p = []) {
+      return file.prepare(s).all(...p) as any;
+    },
+    async get(s, p = []) {
+      return file.prepare(s).get(...p) as any;
+    },
+    async run(s, p = []) {
+      file.prepare(s).run(...p);
+    },
+    async tx(fn) {
+      if (depth) return fn(db);
+      depth++;
+      file.exec("BEGIN IMMEDIATE");
+      try {
+        const result = await fn(db);
+        file.exec("COMMIT");
+        return result;
+      } catch (e) {
+        file.exec("ROLLBACK");
+        throw e;
+      } finally {
+        depth--;
+      }
+    },
+  };
+  await migrate(db, false);
+  for (const id of ["a", "b"])
+    await db.run(
+      "INSERT INTO users(id,email,name,password_hash,created_at) VALUES(?,?,?,?,?)",
+      [id, id + "@example.test", id, "disabled", Date.now()],
+    );
+  await db.run(
+    "INSERT INTO courses(id,user_id,title,description,category,color,icon,hours,level,goal,provider,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+    [
+      "course",
+      "a",
+      "Учебный курс",
+      "Связанные уроки",
+      "Обучение",
+      "#fff",
+      "math",
+      1,
+      "beginner",
+      "Учиться последовательно",
+      "test",
+      Date.now(),
+    ],
+  );
+  for (let i = 0; i < 2; i++) {
+    await db.run(
+      "INSERT INTO skills(id,course_id,title,description,position) VALUES(?,?,?,?,?)",
+      ["skill" + i, "course", "Тема " + i, "Описание", i],
+    );
+    await db.run(
+      "INSERT INTO lessons(id,course_id,skill_id,title,content,minutes,position) VALUES(?,?,?,?,?,?,?)",
+      [
+        "lesson" + i,
+        "course",
+        "skill" + i,
+        "Урок " + i,
+        "Переменная хранит значение под именем. Например, x = 4 связывает имя x с числом 4.",
+        10,
+        i,
+      ],
+    );
+  }
+  const concepts: CourseConcept[] = [
+    {
+      id: "variable",
+      title: "Переменная",
+      aliases: ["имя значения"],
+      definition: "Переменная связывает имя со значением.",
+      simpleExplanation: "Имя помогает обратиться к сохранённому значению.",
+      example: "В записи x = 4 имя x связано с числом 4.",
+      prerequisites: [],
+      related: [],
+      firstLessonId: "lesson0",
+      criteria: ["Объяснить связь имени и значения"],
+      difficulty: 0.2,
+    },
+  ];
+  await saveConcepts(db, "course", concepts);
+  await db.run(
+    "INSERT INTO exercises(id,lesson_id,kind,prompt,options,answer,hint,explanation,rubric,difficulty) VALUES(?,?,?,?,?,?,?,?,?,?)",
+    [
+      "exercise",
+      "lesson0",
+      "number",
+      "Чему равно x после x = 7?",
+      "[]",
+      "7",
+      "Посмотрите на присваивание.",
+      "Имя связано с числом 7.",
+      "[]",
+      0.3,
+    ],
+  );
+  return {
+    db,
+    file,
+    concepts,
+    lesson: (await db.get("SELECT * FROM lessons WHERE id='lesson0'"))!,
+    close() {
+      file.close();
+    },
+  };
+}
+test("Registry rejects dangling prerequisites, cycles and foundations scheduled after a dependent concept", async () => {
+  const f = await fixture();
+  try {
+    const base = f.concepts[0],
+      lessons = [
+        { id: "lesson0", position: 0 },
+        { id: "lesson1", position: 1 },
+      ];
+    assert.deepEqual(registryErrors(f.concepts, lessons), []);
+    assert.ok(
+      registryErrors([{ ...base, prerequisites: ["missing"] }], lessons).length,
+    );
+    assert.ok(
+      registryErrors(
+        [
+          { ...base, prerequisites: ["advanced"] },
+          {
+            ...base,
+            id: "advanced",
+            firstLessonId: "lesson1",
+            prerequisites: [],
+          },
+        ],
+        lessons,
+      ).some((x) => x.includes("будущего")),
+    );
+    assert.ok(
+      registryErrors(
+        [
+          { ...base, prerequisites: ["other"] },
+          { ...base, id: "other", prerequisites: ["variable"] },
+        ],
+        lessons,
+      ).some((x) => x.includes("Цикл")),
+    );
+  } finally {
+    f.close();
+  }
+});
+test("Theory references reject future, missing and merely mentioned knowledge in six different disciplines", () => {
+  for (const [title, alias] of [
+    ["Скорость", "v"],
+    ["Переменная", "variable"],
+    ["Исторический источник", "летопись"],
+    ["Квадратное уравнение", "ax²+bx+c=0"],
+    ["Past Simple", "прошедшее время"],
+    ["Лирский язык", "mi"],
+  ]) {
+    const theory = `${title} объяснено простыми словами. Разобранный пример для понятия ${title}.`;
+    const context: any = {
+      currentLessonId: "now",
+      registry: [
+        {
+          id: "current",
+          title,
+          aliases: [alias],
+          placement: "current",
+          prerequisites: [],
+        },
+        { id: "future", placement: "future", prerequisites: [] },
+      ],
+      priorTheory: [],
+    };
+    const bundle: ConsistencyBundle = {
+      theory,
+      exercises: [
+        {
+          id: "ex",
+          kind: "text",
+          prompt: "Примените правило",
+          options: [],
+          answerJson: '"ответ"',
+          hint: "Объясните правило",
+          explanation: "Применено правило",
+          rubric: [],
+          difficulty: 0.4,
+        },
+      ],
+    };
+    const report: ConsistencyReview = {
+      approved: true,
+      violations: [],
+      additionalConcepts: [],
+      usage: [
+        {
+          conceptId: "current",
+          mode: "introduced",
+          quote: theory.split(". ")[0],
+          exampleQuote: theory.split(". ")[1],
+        },
+      ],
+      assessments: [
+        {
+          exerciseId: "ex",
+          objective: "Применить правило",
+          requiredConcepts: ["current"],
+          theoryRefs: [
+            { conceptId: "current", lessonId: "now", quote: theory },
+          ],
+          criteria: ["Правило применено"],
+        },
+      ],
+    };
+    assert.deepEqual(alignmentErrors(report, context, bundle), []);
+    assert.ok(
+      alignmentErrors(
+        {
+          ...report,
+          usage: [
+            {
+              ...report.usage[0],
+              exampleQuote: "Такого примера в теории нет.",
+            },
+          ],
+        },
+        context,
+        bundle,
+      ).length,
+    );
+    assert.ok(
+      alignmentErrors(
+        {
+          ...report,
+          assessments: [
+            { ...report.assessments[0], requiredConcepts: ["future"] },
+          ],
+        },
+        context,
+        bundle,
+      ).some((s) => s.includes("будущ")),
+    );
+    assert.ok(
+      alignmentErrors(
+        { ...report, usage: [{ ...report.usage[0], mode: "preview" }] },
+        context,
+        bundle,
+      ).some((s) => s.includes("упоминание")),
+    );
+    assert.ok(
+      alignmentErrors(
+        {
+          ...report,
+          assessments: [
+            {
+              ...report.assessments[0],
+              theoryRefs: [
+                {
+                  conceptId: "current",
+                  lessonId: "future-lesson",
+                  quote: theory,
+                },
+              ],
+            },
+          ],
+        },
+        context,
+        bundle,
+      ).length,
+    );
+  }
+});
+test("Opening or reading a concept never grants mastery; repeated copies do not create independent evidence", async () => {
+  const f = await fixture();
+  try {
+    await conceptEvent(f.db, "a", "course", "variable", "introduced", "view");
+    let state = (await glossaryView(f.db, "a", "course")).concepts[0];
+    assert.equal(state.state, "INTRODUCED");
+    assert.equal(state.knowledge!.observations, 0);
+    await conceptEvent(f.db, "a", "course", "variable", "explained", "read");
+    assert.equal(
+      (await glossaryView(f.db, "a", "course")).concepts[0].state,
+      "EXPLAINED",
+    );
+    for (let i = 0; i < 3; i++)
+      await conceptEvent(
+        f.db,
+        "a",
+        "course",
+        "variable",
+        "attempt",
+        "attempt" + i,
+        {
+          score: 1,
+          hints: 0,
+          assisted: false,
+          exerciseId: i === 2 ? "new" : "same",
+          kind: "number",
+        },
+      );
+    state = (await glossaryView(f.db, "a", "course")).concepts[0];
+    assert.equal(state.state, "MASTERED");
+    assert.equal(state.knowledge!.observations, 3);
+    await conceptEvent(f.db, "a", "course", "variable", "attempt", "attempt2", {
+      score: 0,
+      hints: 0,
+      assisted: false,
+      exerciseId: "new",
+      kind: "number",
+    });
+    assert.equal(
+      (await glossaryView(f.db, "a", "course")).concepts[0].knowledge!
+        .observations,
+      3,
+    );
+    await conceptEvent(f.db, "a", "course", "variable", "confused", "help");
+    assert.equal(
+      (await glossaryView(f.db, "a", "course")).concepts[0].state,
+      "NEEDS_REVIEW",
+    );
+    assert.equal(
+      (await glossaryView(f.db, "b", "course")).concepts[0].state,
+      "NOT_INTRODUCED",
+    );
+  } finally {
+    f.close();
+  }
+});
+test("Missing prerequisites produce a persistent personal explanation; confirmed diagnosis bypasses explanation without declaring mastery", async () => {
+  const f = await fixture();
+  try {
+    await ensureLessonConsistency(f.db, "a", f.lesson);
+    const exercise = (await f.db.get(
+      "SELECT * FROM exercises WHERE id='exercise'",
+    ))!;
+    const gate = await prepareExerciseGate(f.db, "a", f.lesson, exercise);
+    assert.equal(gate.ready, false);
+    assert.equal(gate.bridges.length, 1);
+    await assert.rejects(acknowledgeBridge(f.db, "b", gate.bridges[0].id));
+    await acknowledgeBridge(f.db, "a", gate.bridges[0].id);
+    assert.equal(
+      (await prepareExerciseGate(f.db, "a", f.lesson, exercise)).ready,
+      true,
+    );
+    await conceptEvent(
+      f.db,
+      "b",
+      "course",
+      "variable",
+      "diagnostic",
+      "verified-question",
+      { confirmed: true },
+    );
+    assert.equal(
+      (await prepareExerciseGate(f.db, "b", f.lesson, exercise)).ready,
+      true,
+    );
+    assert.equal(
+      (await glossaryView(f.db, "b", "course")).concepts[0].state,
+      "ASSESSED",
+    );
+    await f.db.run(
+      "UPDATE concept_knowledge SET probability=0.15,observations=2 WHERE user_id='a'",
+    );
+    const weak = await prepareExerciseGate(f.db, "a", f.lesson, exercise);
+    assert.equal(weak.ready, true);
+    assert.ok(weak.guidance);
+    assert.ok(weak.difficulty < exercise.difficulty);
+  } finally {
+    f.close();
+  }
+});
+test("Separate semantic rejection triggers repair and a fresh review; a repeatedly rejected bundle is never published", async () => {
+  const f = await fixture(),
+    complete = DemoAIProvider.prototype.complete;
+  let calls = 0;
+  try {
+    const original: ConsistencyBundle = {
+      theory: f.lesson.content,
+      exercises: [],
+    };
+    DemoAIProvider.prototype.complete = async function (role, input) {
+      if (role === "consistency_review" && input.kind !== "registry") {
+        calls++;
+        const r = JSON.parse(await complete.call(this, role, input));
+        if (calls === 1) {
+          r.approved = false;
+          r.violations = [
+            {
+              code: "unknown_term",
+              target: "theory",
+              conceptIds: ["variable"],
+              detail: "В определении используется необъяснённый термин.",
+            },
+          ];
+        }
+        return JSON.stringify(r);
+      }
+      if (role === "consistency_repair")
+        return JSON.stringify({
+          ...input.candidate,
+          theory:
+            input.candidate.theory +
+            " Дополнительное объяснение с новым примером.",
+        });
+      return complete.call(this, role, input);
+    };
+    const repaired = await repairAndReview(f.db, "a", f.lesson, original);
+    assert.equal(calls, 2);
+    assert.match(repaired.bundle.theory, /Дополнительное объяснение/);
+    assert.equal(
+      (await f.db.get("SELECT status FROM lce_checks WHERE id=?", [
+        repaired.id,
+      ]))!.status,
+      "repaired",
+    );
+    assert.equal(
+      (await f.db.get("SELECT content FROM lessons WHERE id=?", [f.lesson.id]))!
+        .content,
+      original.theory,
+    );
+    DemoAIProvider.prototype.complete = async function (role, input) {
+      if (role === "consistency_review")
+        return JSON.stringify({
+          approved: false,
+          violations: [
+            {
+              code: "incorrect_content",
+              target: "theory",
+              conceptIds: [],
+              detail: "Проблема остаётся после исправления.",
+            },
+          ],
+          usage: [],
+          assessments: [],
+          additionalConcepts: [],
+        });
+      return complete.call(this, role, input);
+    };
+    await assert.rejects(repairAndReview(f.db, "a", f.lesson, original));
+    assert.equal(
+      (await f.db.get("SELECT content FROM lessons WHERE id=?", [f.lesson.id]))!
+        .content,
+      original.theory,
+    );
+    assert.ok(
+      Number(
+        (await f.db.get(
+          "SELECT COUNT(*) AS n FROM lce_checks WHERE status='rejected'",
+        ))!.n,
+      ) >= 4,
+    );
+  } finally {
+    DemoAIProvider.prototype.complete = complete;
+    f.close();
+  }
+});
+test("The catalogue contains full course programmes, keeps broad goals supported and does not list isolated variable/mate lessons", () => {
+  assert.ok(topicCatalog.length >= 1000);
+  assert.equal(
+    new Set(topicCatalog.map((t) => t.title)).size,
+    topicCatalog.length,
+  );
+  for (const goal of [
+    "Python с нуля",
+    "Хочу научиться шахматам",
+    "Физка ОГЭ",
+    "Анализ данных на Python",
+    "Байесовская статистика",
+  ])
+    assert.equal(topicSupport(goal).status, "supported", goal);
+  assert.ok(
+    !topicCatalog.some((t) =>
+      /^(переменные|мат в один ход|линейное уравнение)$/i.test(t.title),
+    ),
+  );
+  assert.equal(topicSupport("Телепортация силой мысли").status, "unsupported");
+});

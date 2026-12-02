@@ -276,6 +276,9 @@ export async function knowledgeGraph(db: DB, userId: string, courseId: string) {
   );
   return {
     courseId,
+    concepts: await (
+      await import("./learning-consistency")
+    ).glossaryView(db, userId, courseId),
     nodes: nodes.map((n) => ({ ...n, gapCandidates: gapCandidates(n.id) })),
     validation: { passed: !validation.length, errors: validation },
     estimate:

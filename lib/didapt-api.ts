@@ -58,6 +58,10 @@ export async function didaptOverview(db: DB, userId: string) {
     [userId],
   );
   return {
+    concepts: await db.all(
+      "SELECT k.*,c.title,c.first_lesson_id FROM concept_knowledge k JOIN course_concepts c ON c.course_id=k.course_id AND c.id=k.concept_id WHERE k.user_id=? ORDER BY k.updated_at DESC",
+      [userId],
+    ),
     preferences: await preferences(db, userId),
     skills: skills.map((s) => {
       const m = json(s.model, initialModel());

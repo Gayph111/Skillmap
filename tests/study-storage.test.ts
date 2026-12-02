@@ -1,3 +1,5 @@
+import {microPrerequisites} from "../lib/study-service";
+import {acknowledgeBridge} from "../lib/learning-consistency";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
@@ -140,6 +142,7 @@ test("SQLite board: backfills completed lessons once, respects owners and pinnin
     const pack = (await studyView(f.db, f.lesson, "alice")).experience!;
     const right = pack.recall.options.indexOf("5");
     const wrong = right === 0 ? 1 : 0;
+    for(const b of (await microPrerequisites(f.db,"alice",f.lesson,"recall")).bridges)await acknowledgeBridge(f.db,"alice",b.id);
     const failed = await studyAction(f.db, "alice", f.lesson.id, {
       action: "check",
       kind: "recall",

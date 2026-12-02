@@ -24,6 +24,11 @@ import { hydrateBKT, saveBKT } from "./bkt-storage";
 import { bktParameters } from "./bkt";
 import { featureAllowed } from "./experiment-policy";
 import { recordTrace } from "./system-traces";
+import {
+  ensureLessonConsistency,
+  prepareExerciseGate,
+  recordConceptAttempt,
+} from "./learning-consistency";
 import type {
   Exercise,
   Observation,
@@ -351,6 +356,13 @@ export async function attempt(userId: string, input: Row) {
   const ex = parseExercise(row);
   const lesson = await accessibleLesson(db, ex.lesson_id, userId);
   await requireUnlocked(db, lesson, userId);
+  await ensureLessonConsistency(db, userId, lesson);
+  const gate = await prepareExerciseGate(db, userId, lesson, row);
+  if (!gate.ready)
+    throw new HttpError(
+      409,
+      "Перед ответом разберите короткое объяснение необходимых понятий над заданием.",
+    );
   if (row.adaptation_id) {
     const ad = await db.get(
       "SELECT status FROM didapt_interventions WHERE id=? AND user_id=?",
@@ -503,6 +515,11 @@ export async function attempt(userId: string, input: Row) {
         previous.bkt?.probability ?? bktParameters().initial,
         model.bkt,
       );
+    await recordConceptAttempt(tx, userId, lesson, row, input.requestId, {
+      score: result.score,
+      hints: observation.hints,
+      assisted: !!observation.assisted,
+    });
     await recordTrace(
       tx,
       "Neural Profile",

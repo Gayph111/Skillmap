@@ -16,6 +16,11 @@ import { requestedModel } from "./ai-settings";
 import { HttpError } from "./auth";
 import { generationBudget } from "./generation-budget";
 import { AIContractError } from "./ai-contract";
+import {
+  ensureLessonConsistency,
+  knowledgeContext,
+  reviewConsistency,
+} from "./learning-consistency";
 export async function createLearningDiagram(
   db: DB,
   userId: string,
@@ -25,6 +30,8 @@ export async function createLearningDiagram(
 ): Promise<SavedDiagram> {
   const lesson = await accessibleLesson(db, lessonId, userId);
   await requireUnlocked(db, lesson, userId);
+  await ensureLessonConsistency(db, userId, lesson);
+  const learningConsistency = await knowledgeContext(db, userId, lesson);
   const source = String(lesson.content || "").slice(0, 18000);
   if (!source.trim())
     throw new HttpError(409, "Сначала подготовьте материал урока.");
@@ -48,6 +55,7 @@ export async function createLearningDiagram(
           lesson: { title: lesson.title, content: source },
           sourceExcerpts,
           previousDraft,
+          learningConsistency,
           cards: quickCards(lesson.content),
           feedback,
           requestTimeoutMs: remaining(),
@@ -70,6 +78,7 @@ export async function createLearningDiagram(
               .map((m) => String(m.content).slice(0, 500)),
             source,
             diagram: draft,
+            learningConsistency,
             requestTimeoutMs: remaining(45000),
             schema: z.toJSONSchema(diagramReviewSchema),
           },
@@ -87,6 +96,21 @@ export async function createLearningDiagram(
           pass: pass + 1,
           issues: feedback,
         });
+        continue;
+      }
+      const aligned = await reviewConsistency(
+        db,
+        userId,
+        lesson,
+        { theory: lesson.content, exercises: [] },
+        "diagram",
+        draft,
+      );
+      if (!aligned.approved) {
+        feedback = [
+          ...aligned.errors,
+          ...aligned.report.violations.map((v) => v.detail),
+        ];
         continue;
       }
       const { evidence: _evidence, ...diagram } = draft;

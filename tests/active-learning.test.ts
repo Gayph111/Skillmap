@@ -1,3 +1,4 @@
+import {prepareTestAnswer} from "./helpers/learning";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -11,6 +12,7 @@ import { DemoAIProvider } from "../lib/ai";
 import { demoCourses } from "../lib/content";
 const base = process.env.TEST_URL || "http://127.0.0.1:3001";
 async function call(path: string, body?: unknown, cookie = "") {
+  await prepareTestAnswer(base,path,body,cookie);
   const response = await fetch(`${base}/api/${path}`, {
     method: body === undefined ? "GET" : "POST",
     headers: {

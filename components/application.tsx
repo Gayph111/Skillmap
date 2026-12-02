@@ -1,5 +1,6 @@
 "use client";
 import { KnowledgeGraph } from "./knowledge-graph";
+import { CourseGlossary } from "./course-glossary";
 import { LessonPreparation } from "./generation-progress";
 import { useState, useEffect, useRef, useCallback } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
@@ -1199,26 +1200,35 @@ function LessonPage({
               }}
             />
           )}
-          <ActiveLesson
-            key={l.id}
-            lesson={l}
-            study={{
-              ...loaded.study,
-              state: {
-                ...loaded.study?.state,
-                ...(autoPractice ? { stage: 4 } : {}),
-              },
+          <CourseGlossary
+            courseId={l.course_id}
+            lessonId={l.id}
+            onHelp={(prompt) => {
+              setExternalPrompt(prompt);
+              setTutor(true);
             }}
-            exercise={exercise}
-            started={started.current}
-            passed={passed}
-            onStage={setLearningStage}
-            onResult={(result) => {
-              if (result.score >= 0.6) setPassed(true);
-              if (result.intervention) setIntervention(result.intervention);
-              refresh().catch(() => {});
-            }}
-          />
+          >
+            <ActiveLesson
+              key={l.id}
+              lesson={l}
+              study={{
+                ...loaded.study,
+                state: {
+                  ...loaded.study?.state,
+                  ...(autoPractice ? { stage: 4 } : {}),
+                },
+              }}
+              exercise={exercise}
+              started={started.current}
+              passed={passed}
+              onStage={setLearningStage}
+              onResult={(result) => {
+                if (result.score >= 0.6) setPassed(true);
+                if (result.intervention) setIntervention(result.intervention);
+                refresh().catch(() => {});
+              }}
+            />
+          </CourseGlossary>
           {intervention && (
             <section id="intervention" className="intervention">
               <div className="didapt-label">

@@ -1,4 +1,9 @@
 import { z } from "zod";
+import {
+  registrySchema,
+  consistencyReviewSchema,
+  consistencyBundleSchema,
+} from "./lce-contracts";
 import { diagramDraftSchema, diagramReviewSchema } from "./diagram-quality";
 import {
   interactiveSchema,
@@ -50,6 +55,9 @@ const activeQuestion = object({
   explanation: text,
 });
 export const codexOutputSchemas: Record<string, Schema> = {
+  concept_registry: z.toJSONSchema(registrySchema),
+  consistency_review: z.toJSONSchema(consistencyReviewSchema),
+  consistency_repair: z.toJSONSchema(consistencyBundleSchema),
   diagram: z.toJSONSchema(diagramDraftSchema),
   diagram_review: z.toJSONSchema(diagramReviewSchema),
   interactive: z.toJSONSchema(interactiveSchema),

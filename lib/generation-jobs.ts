@@ -23,6 +23,15 @@ import {
 } from "./curriculum-contracts";
 import { expressionValue } from "./artifact-runtime";
 import { accessibleLesson, enroll } from "./service";
+import {
+  buildRegistry,
+  saveConcepts,
+  repairAndReview,
+  persistAlignment,
+  lceHash,
+  conceptEvent,
+} from "./learning-consistency";
+import type { CourseConcept, ConsistencyBundle } from "./lce-contracts";
 const digest = (value: unknown) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
 async function lockJob(db: DB, id: string, userId: string) {
@@ -535,7 +544,74 @@ export async function advanceGenerationJob(db: DB, userId: string, id: string) {
               });
               return generationJobView(db, userId, id);
             }
-            output = { ...output, structuralValidation: validation };
+            const lessons = blueprint.modules
+              .flatMap((m) => m.lessons)
+              .map((l, position) => ({ ...l, position }));
+            const seeds: CourseConcept[] = domain.concepts.map((c) => ({
+              id: c.id,
+              title: c.title,
+              aliases: [],
+              definition: c.description,
+              simpleExplanation: c.description,
+              example: "Конкретный пример подготавливается по учебной цели.",
+              prerequisites: c.prerequisites,
+              related: c.related,
+              firstLessonId: lessons.find((l) => l.concepts.includes(c.id))!.id,
+              criteria: c.criteria,
+              difficulty: c.difficulty,
+            }));
+            const chunks = await db.all(
+              "SELECT ordinal,output FROM generation_steps WHERE job_id=? AND ordinal>=2200 AND ordinal<2400 ORDER BY ordinal",
+              [job.id],
+            );
+            const size = 10,
+              total = Math.ceil(domain.concepts.length / size);
+            if (chunks.length < total) {
+              const selected = domain.concepts.slice(
+                  chunks.length * size,
+                  (chunks.length + 1) * size,
+                ),
+                selectedIds = new Set(selected.map((c) => c.id));
+              const concepts = await buildRegistry(
+                db,
+                userId,
+                {
+                  domain,
+                  course: { title: blueprint.title, goal: context.input.goal },
+                  lessons,
+                  selectedConcepts: selected,
+                  existingConcepts: seeds.filter((c) => !selectedIds.has(c.id)),
+                },
+                job.id,
+              );
+              await db.run(
+                "INSERT INTO generation_steps(id,job_id,ordinal,role,input_hash,output,status,duration_ms,created_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(job_id,ordinal) DO NOTHING",
+                [
+                  randomUUID(),
+                  job.id,
+                  2200 + chunks.length,
+                  "concept_registry",
+                  digest(selected),
+                  JSON.stringify({ concepts }),
+                  "completed",
+                  Date.now() - start,
+                  Date.now(),
+                ],
+              );
+              chunks.push({ output: JSON.stringify({ concepts }) });
+              if (chunks.length < total) {
+                await db.run(
+                  "UPDATE generation_jobs SET status='pending',lease_token=NULL,lease_until=0,attempts=0,error_code=NULL,updated_at=? WHERE id=? AND lease_token=?",
+                  [Date.now(), id, token],
+                );
+                return generationJobView(db, userId, id);
+              }
+            }
+            output = {
+              ...output,
+              structuralValidation: validation,
+              conceptRegistry: chunks.flatMap((c) => json(c.output).concepts),
+            };
           }
         } else {
           const lesson = await accessibleLesson(db, job.lesson_id, userId),
@@ -556,6 +632,12 @@ export async function advanceGenerationJob(db: DB, userId: string, id: string) {
             constraints:
               "Only prepare this lesson. Closed answers must be independently checkable. No personal data or invented sources.",
           };
+          const { knowledgeContext } = await import("./learning-consistency");
+          input.learningConsistency = await knowledgeContext(
+            db,
+            userId,
+            lesson,
+          );
           const failedCandidate = await db.get(
             "SELECT candidate,issues FROM generation_candidates WHERE job_id=? AND stage=? ORDER BY created_at DESC LIMIT 1",
             [job.id, job.stage],
@@ -578,6 +660,31 @@ export async function advanceGenerationJob(db: DB, userId: string, id: string) {
               422,
               "Проверка урока нашла существенные замечания. Материал не применён.",
             );
+          if (job.stage === 1) {
+            const material = validateLessonMaterial(previous);
+            const theory = materialTheory(material);
+            const bundle = {
+              theory,
+              exercises: material.practice.map((ex, i) => ({
+                id: lesson.id + "-e" + i,
+                kind: ex.kind,
+                prompt: ex.prompt,
+                options: ex.options,
+                answerJson: JSON.stringify(ex.answer),
+                hint: ex.hint,
+                explanation: ex.explanation,
+                rubric: ex.rubric,
+                difficulty: json(plan.blueprint).difficulty ?? 0.5,
+              })),
+            } as ConsistencyBundle;
+            const checked = await repairAndReview(db, userId, lesson, bundle);
+            output = {
+              ...output,
+              lceCheckId: checked.id,
+              lceReport: checked.report,
+              consistencyBundle: checked.bundle,
+            };
+          }
         }
         await db.tx(async (tx) => {
           const current = await lockJob(tx, id, userId);
@@ -608,6 +715,7 @@ export async function advanceGenerationJob(db: DB, userId: string, id: string) {
               plan: all.blueprint,
               assessment: all.assessment,
               confirmedRequest: all.input,
+              conceptRegistry: all.steps[8].conceptRegistry,
             };
             await tx.run(
               "INSERT INTO curriculum_versions(id,user_id,job_id,version,blueprint,verification,status,created_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(job_id) DO NOTHING",
@@ -737,7 +845,63 @@ async function saveLessonMaterial(
     [lessonId],
   );
   const difficulty = json(storedPlan?.blueprint).difficulty ?? 0.5;
-  const content = [
+  const content = review.consistencyBundle?.theory || materialTheory(material);
+  const practice =
+    review.consistencyBundle?.exercises ||
+    material.practice.map((ex, i) => ({
+      ...ex,
+      id: lessonId + "-e" + i,
+      answerJson: JSON.stringify(ex.answer),
+    }));
+  await db.run("UPDATE lessons SET content=? WHERE id=?", [content, lessonId]);
+  for (const ex of practice)
+    await db.run(
+      "INSERT INTO exercises(id,lesson_id,kind,prompt,options,answer,hint,explanation,rubric,difficulty) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING",
+      [
+        ex.id,
+        lessonId,
+        ex.kind,
+        ex.prompt,
+        JSON.stringify(ex.options),
+        ex.answerJson,
+        ex.hint,
+        ex.explanation,
+        JSON.stringify(ex.rubric),
+        ex.difficulty ?? difficulty,
+      ],
+    );
+  if (review.lceCheckId) {
+    const lesson = (await db.get("SELECT * FROM lessons WHERE id=?", [
+      lessonId,
+    ]))!;
+    await persistAlignment(
+      db,
+      userId,
+      lesson,
+      review.lceCheckId,
+      review.lceReport,
+      review.consistencyBundle,
+    );
+    await db.run("UPDATE lce_checks SET source_hash=? WHERE id=?", [
+      lceHash(content),
+      review.lceCheckId,
+    ]);
+  }
+  await db.run(
+    "UPDATE lesson_plans SET status='ready',verification=?,updated_at=? WHERE lesson_id=?",
+    [
+      JSON.stringify({
+        review,
+        factualStatus: "expert_review_required",
+        sourceHash: digest(content),
+      }),
+      Date.now(),
+      lessonId,
+    ],
+  );
+}
+function materialTheory(material: z.infer<typeof lessonMaterialSchema>) {
+  return [
     "## " + material.objective,
     material.explanation,
     ...material.examples.map(
@@ -754,39 +918,32 @@ async function saveLessonMaterial(
     "### Критерии освоения\n" +
       material.criteria.map((c) => "- " + c).join("\n"),
   ].join("\n\n");
-  await db.run("UPDATE lessons SET content=? WHERE id=?", [content, lessonId]);
-  for (const [i, ex] of material.practice.entries())
-    await db.run(
-      "INSERT INTO exercises(id,lesson_id,kind,prompt,options,answer,hint,explanation,rubric,difficulty) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING",
-      [
-        lessonId + "-e" + i,
-        lessonId,
-        ex.kind,
-        ex.prompt,
-        JSON.stringify(ex.options),
-        JSON.stringify(ex.answer),
-        ex.hint,
-        ex.explanation,
-        JSON.stringify(ex.rubric),
-        difficulty,
-      ],
-    );
-  await db.run(
-    "UPDATE lesson_plans SET status='ready',verification=?,updated_at=? WHERE lesson_id=?",
-    [
-      JSON.stringify({
-        review,
-        factualStatus: "expert_review_required",
-        arithmeticChecks: material.practice.filter((p) => p.kind === "number")
-          .length,
-        sourceHash: digest(content),
-      }),
-      Date.now(),
-      lessonId,
-    ],
-  );
 }
 export async function publishCurriculum(db: DB, userId: string, jobId: string) {
+  const pendingVersion = await db.get(
+    "SELECT v.blueprint FROM curriculum_versions v JOIN generation_jobs j ON j.id=v.job_id WHERE j.id=? AND j.user_id=? AND j.status='review' AND j.course_id IS NULL",
+    [jobId, userId],
+  );
+  if (
+    pendingVersion &&
+    !json(pendingVersion.blueprint).conceptRegistry?.length
+  ) {
+    await db.tx(async (tx) => {
+      await tx.run(
+        "DELETE FROM generation_steps WHERE job_id=? AND ordinal=8",
+        [jobId],
+      );
+      await tx.run(
+        "DELETE FROM curriculum_versions WHERE job_id=? AND course_id IS NULL",
+        [jobId],
+      );
+      await tx.run(
+        "UPDATE generation_jobs SET stage=8,status='pending',attempts=0,error_code=NULL,lease_until=0,lease_token=NULL,updated_at=? WHERE id=? AND user_id=?",
+        [Date.now(), jobId, userId],
+      );
+    });
+    return { pending: true, jobId };
+  }
   return db.tx(async (tx) => {
     const job = await lockJob(tx, jobId, userId);
     if (!job) throw new HttpError(404, "Задание не найдено.");
@@ -891,6 +1048,40 @@ export async function publishCurriculum(db: DB, userId: string, jobId: string) {
             "INSERT INTO skill_dependencies(skill_id,prerequisite_id) VALUES(?,?)",
             [skillIds.get(lesson.id), skillIds.get(dependency)],
           );
+    if (!data.conceptRegistry?.length)
+      throw new HttpError(
+        409,
+        "Реестр понятий ещё не подготовлен. Повторите проверку программы.",
+      );
+    await saveConcepts(
+      tx,
+      courseId,
+      data.conceptRegistry.map((c: CourseConcept) => ({
+        ...c,
+        firstLessonId: lessonIds.get(c.firstLessonId)!,
+      })),
+    );
+    const diagnosis =
+      data.confirmedRequest?.diagnosis ||
+      data.confirmedRequest?.brief?.diagnosis;
+    if (diagnosis?.basis === "diagnostic" && !diagnosis.skipped)
+      for (const d of diagnosis.details || [])
+        if (d.correct)
+          for (const c of data.conceptRegistry as CourseConcept[])
+            if (
+              [c.title, ...c.aliases].some(
+                (alias) => alias.toLowerCase() === d.area.toLowerCase(),
+              )
+            )
+              await conceptEvent(
+                tx,
+                userId,
+                courseId,
+                c.id,
+                "diagnostic",
+                jobId + ":" + d.area,
+                { area: d.area, confirmed: true },
+              );
     await tx.run("INSERT INTO tests(id,course_id,title) VALUES(?,?,?)", [
       courseId + "-test",
       courseId,

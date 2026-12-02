@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { DemoAIProvider, rolePrompts } from "../lib/ai";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
@@ -18,9 +19,33 @@ import { didaptPost, didaptOverview } from "../lib/didapt-api";
 import { parseExercise } from "../lib/service";
 import { proposeAdaptation, prepareAdaptation } from "../lib/didapt-runtime";
 import { retrieveApproved } from "../lib/didapt-rag";
+
+async function lceTransport(init: RequestInit | undefined) {
+  const request = JSON.parse(String(init?.body || "{}"));
+  const role = Object.entries(rolePrompts).find(([, prompt]) =>
+    String(
+      request.messages?.[0]?.content || request.instructions || "",
+    ).includes(prompt),
+  )?.[0];
+  if (!["concept_registry", "consistency_review"].includes(role || ""))
+    return null;
+  const input = JSON.parse(
+    request.messages?.at(-1)?.content || request.input || "{}",
+  );
+  return Response.json({
+    choices: [
+      {
+        message: {
+          content: await new DemoAIProvider().complete(role as any, input),
+        },
+      },
+    ],
+  });
+}
+
 process.env.DIDAPT_V2_ENABLED = "true";
 process.env.AI_PROVIDER = "demo";
-test("Validated generation is cached by source/task/format and zero budget makes no model request", async () => {
+test("Validated generation is cached and obsolete zero-budget settings no longer block AI requests", async () => {
   const f = await fixture();
   const fetchBefore = globalThis.fetch,
     keyBefore = process.env.AI_API_KEY;
@@ -29,7 +54,9 @@ test("Validated generation is cached by source/task/format and zero budget makes
     process.env.AI_API_KEY = "test-only";
     process.env.DIDAPT_AI_DAILY_LIMIT = "8";
     let calls = 0;
-    globalThis.fetch = async () => {
+    globalThis.fetch = async (_url, init) => {
+      const lce = await lceTransport(init);
+      if (lce) return lce;
       calls++;
       return Response.json({
         choices: [
@@ -87,9 +114,9 @@ test("Validated generation is cached by source/task/format and zero budget makes
     ))!;
     assert.equal(
       (await prepareAdaptation(f.db, "a", ad.id))!.validation.status,
-      "budget-fallback",
+      "validated",
     );
-    assert.equal(calls, 1);
+    assert.equal(calls, 2);
   } finally {
     globalThis.fetch = fetchBefore;
     process.env.AI_PROVIDER = "demo";
@@ -372,6 +399,8 @@ test("Invalid model JSON and network failure retry twice then retain checked aut
     process.env.AI_ALLOW_DEMO_FALLBACK = "false";
     let calls = 0;
     globalThis.fetch = async (_url, init) => {
+      const lce = await lceTransport(init);
+      if (lce) return lce;
       calls++;
       assert.ok(!String(init?.body).includes('"user_id"'));
       return Response.json({
@@ -383,7 +412,9 @@ test("Invalid model JSON and network failure retry twice then retain checked aut
     assert.equal(calls, 2);
     assert.equal(result.validation.status, "fallback");
     assert.equal(result.config!.component_type, "balance_equation_game");
-    globalThis.fetch = async () => {
+    globalThis.fetch = async (_url, init) => {
+      const lce = await lceTransport(init);
+      if (lce) return lce;
       calls++;
       throw Error("network unavailable");
     };

@@ -1050,21 +1050,21 @@
     font-size: 11px;
   }
   .learning-path {
-    display:grid;
-    grid-template-columns:repeat(3,minmax(0,1fr));
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 5px;
     margin-bottom: 15px;
     padding-bottom: 10px;
-    overflow:visible;
+    overflow: visible;
   }
   .learning-path button {
-    min-width:0;
-    min-height:42px;
-    padding:8px 5px;
-    font-size:10px;
-    white-space:normal;
-    text-align:left;
-    justify-content:flex-start;
+    min-width: 0;
+    min-height: 42px;
+    padding: 8px 5px;
+    font-size: 10px;
+    white-space: normal;
+    text-align: left;
+    justify-content: flex-start;
   }
   .activity-heading h2 {
     font-size: 24px;
@@ -1171,4 +1171,94 @@
   .cart.running {
     transition: none;
   }
+}
+
+.course-glossary,
+.knowledge-bridge {
+  margin: 1rem 0;
+  padding: 1rem;
+  border: 1px solid var(--border, #d6e2da);
+  border-radius: 1rem;
+  background: var(--surface, #fff);
+  font-size: 1rem;
+  line-height: 1.6;
+}
+.course-glossary summary {
+  cursor: pointer;
+  font-weight: 650;
+}
+.glossary-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 0.5rem;
+  max-height: 24rem;
+  overflow: auto;
+  margin-top: 1rem;
+}
+.glossary-list button {
+  text-align: left;
+  padding: 0.75rem;
+  border: 1px solid var(--border, #d6e2da);
+  border-radius: 0.7rem;
+  background: var(--surface, #fff);
+  color: inherit;
+  cursor: pointer;
+}
+.glossary-list small {
+  display: block;
+  color: var(--muted);
+  font-size: 0.875rem;
+}
+.concept-term {
+  display: inline;
+  padding: 0;
+  border: 0;
+  border-bottom: 1px dotted currentColor;
+  background: none;
+  color: var(--primary, #24835a);
+  font: inherit;
+  cursor: help;
+}
+.concept-dialog {
+  width: min(720px, 94vw);
+  max-height: 90vh;
+  overflow: auto;
+  border: 1px solid var(--border, #d6e2da);
+  border-radius: 1rem;
+  padding: 1.5rem;
+  background: var(--surface, #fff);
+  color: var(--text, #203c2e);
+  font-size: 1rem;
+  line-height: 1.65;
+}
+.concept-dialog::backdrop {
+  background: #10291cb8;
+}
+.concept-dialog header {
+  display: flex;
+  justify-content: space-between;
+  align-items: start;
+  gap: 1rem;
+}
+.concept-example {
+  padding: 1rem;
+  border-radius: 0.75rem;
+  background: var(--surface-hover, #eaf5ee);
+}
+.knowledge-bridge section {
+  border-top: 1px solid var(--border, #d6e2da);
+  margin-top: 1rem;
+}
+.consistency-inspector details {
+  padding: 1rem;
+  border-bottom: 1px solid var(--border, #d6e2da);
+}
+.consistency-inspector pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  font: inherit;
+}
+.inspector-concepts {
+  max-height: 36rem;
+  overflow: auto;
 }

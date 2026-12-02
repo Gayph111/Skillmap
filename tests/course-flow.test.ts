@@ -1,3 +1,4 @@
+import {prepareTestAnswer} from "./helpers/learning";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
@@ -6,6 +7,7 @@ const base = process.env.TEST_URL || "http://127.0.0.1:3001";
 test("All ten Python lessons, every exercise format, saved assessment and measured intervention", async () => {
   let cookie = "";
   async function call(path: string, body?: any) {
+    await prepareTestAnswer(base,path,body,cookie);
     const r = await fetch(base + "/api/" + path, {
       method: body === undefined ? "GET" : "POST",
       headers: {

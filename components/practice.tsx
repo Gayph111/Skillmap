@@ -12,7 +12,15 @@ import type { Exercise, Row } from "@/lib/types";
 import { ru } from "@/lib/ru";
 import { useActivityClock } from "./activity-clock";
 import { emitLearningEvent, announceAdaptation } from "./didapt-events";
-export function Practice({
+import { PrerequisiteGate } from "./course-glossary";
+export function Practice(props: Parameters<typeof CheckedPractice>[0]) {
+  return (
+    <PrerequisiteGate key={props.exercise.id} exerciseId={props.exercise.id}>
+      <CheckedPractice {...props} />
+    </PrerequisiteGate>
+  );
+}
+function CheckedPractice({
   exercise,
   onResult,
   lessonStarted,

@@ -14,6 +14,7 @@ import { Practice } from "./practice";
 import { LearningLab } from "./learning-labs";
 import type { Exercise, Row } from "@/lib/types";
 import { relevantCards } from "@/lib/learning-experience";
+import { PrerequisiteGate } from "./course-glossary";
 import type {
   LabKind,
   publicExperience,
@@ -126,7 +127,14 @@ export function NoteEditor({
   );
 }
 
-export function MicroCheck({
+export function MicroCheck(props: Parameters<typeof CheckedMicroCheck>[0]) {
+  return (
+    <PrerequisiteGate lessonId={props.lessonId} micro={props.kind}>
+      <CheckedMicroCheck {...props} />
+    </PrerequisiteGate>
+  );
+}
+function CheckedMicroCheck({
   lessonId,
   kind,
   question,

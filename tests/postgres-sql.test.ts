@@ -51,7 +51,7 @@ test("PostgreSQL engine without Docker: all migrations, frozen course, advisory 
     await db.tx((tx) => migrate(tx, true));
     assert.equal(
       (await db.get("SELECT MAX(version) AS n FROM schema_migrations"))!.n,
-      11,
+      12,
     );
     for (const id of ["r", "p"])
       await db.run(

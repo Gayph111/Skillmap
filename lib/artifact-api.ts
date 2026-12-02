@@ -15,6 +15,7 @@ import {
 } from "./interactive-contract";
 import { contentHash } from "./didapt-rag";
 import { publicExercise } from "./service";
+import { persistAlignment } from "./learning-consistency";
 function interactiveSource(config: any) {
   return Object.fromEntries(
     Object.keys(interactiveSchema.shape).map((k) => [k, config[k]]),
@@ -143,6 +144,24 @@ export async function artifactPost(
         "control",
       ],
     );
+    const checked = await db.get(
+      "SELECT id,report,candidate FROM lce_checks WHERE id=? AND user_id=? AND status IN ('passed','repaired')",
+      [json(a.validation).lceCheckId || "", userId],
+    );
+    if (checked) {
+      const lesson = (await db.get("SELECT * FROM lessons WHERE id=?", [
+        a.lesson_id,
+      ]))!;
+      await persistAlignment(
+        db,
+        userId,
+        lesson,
+        checked.id,
+        json(checked.report),
+        json(checked.candidate),
+        { check: exerciseId },
+      );
+    }
     return publicExercise(
       (await db.get("SELECT * FROM exercises WHERE id=? AND user_id=?", [
         exerciseId,

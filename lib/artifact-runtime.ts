@@ -159,15 +159,6 @@ export async function generateArtifact(
     expected = (c - b) / a;
   const id = randomUUID();
   await db.tx(async (tx) => {
-    const count = await tx.get(
-      "SELECT COUNT(*) AS n FROM personal_artifacts WHERE user_id=? AND created_at>?",
-      [userId, Date.now() - 86400000],
-    );
-    if ((count?.n || 0) >= 4)
-      throw new HttpError(
-        429,
-        "Дневной лимит собственных компонентов исчерпан.",
-      );
     const previous = await tx.get(
       "SELECT id,version FROM personal_artifacts WHERE user_id=? AND lesson_id=? ORDER BY created_at DESC LIMIT 1",
       [userId, lesson.id],

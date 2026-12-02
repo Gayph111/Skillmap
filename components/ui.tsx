@@ -22,6 +22,7 @@ import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import type { Skill, Course, Row } from "@/lib/types";
 import { ru } from "@/lib/ru";
+import { TermText } from "./course-glossary";
 export async function api(path: string, body?: any) {
   const r = await fetch("/api/" + path, {
     method: body === undefined ? "GET" : "POST",
@@ -48,6 +49,16 @@ export function RichText({ children }: { children: string }) {
         remarkPlugins={[remarkGfm, remarkMath]}
         rehypePlugins={[rehypeKatex]}
         components={{
+          p: ({ children }) => (
+            <p>
+              <TermText>{children}</TermText>
+            </p>
+          ),
+          li: ({ children }) => (
+            <li>
+              <TermText>{children}</TermText>
+            </li>
+          ),
           a: ({ href, children }) => (
             <a href={href} target="_blank" rel="noopener noreferrer">
               {children}

@@ -15,8 +15,11 @@ import { codexOutputSchemas } from "./ai-output";
 import { reasoningEffort } from "./ai-settings";
 import { interactiveInstructions } from "./interactive-contract";
 import { demoInteractive } from "./demo-interactive";
+import { lcePrompts } from "./lce-contracts";
+import { demoConsistency } from "./lce-demo";
 import { assertCourseMatchesBrief } from "./intake";
 export const rolePrompts = {
+  ...lcePrompts,
   ...curriculumPrompts,
   interactive: interactiveInstructions,
   interactive_review:
@@ -63,6 +66,12 @@ const transcriptSchema = z.object({
 export class DemoAIProvider implements AIProvider {
   readonly name = "demo";
   async complete(role: Role, input: Row) {
+    if (
+      ["concept_registry", "consistency_review", "consistency_repair"].includes(
+        role,
+      )
+    )
+      return JSON.stringify(demoConsistency(role, input));
     if (role === "interactive") return JSON.stringify(demoInteractive(input));
     if (role === "interactive_review" || role === "diagram_review")
       return JSON.stringify({ approved: true, issues: [] });

@@ -11,7 +11,7 @@ const stages = [
   "Критика программы",
   "Исправление структуры",
   "Уточнение проверочных заданий",
-  "Итоговая проверка",
+  "Итоговая проверка и реестр понятий",
 ];
 export function GenerationProgress({
   jobId,
@@ -76,6 +76,10 @@ export function GenerationProgress({
     try {
       const result = await api("generation/" + jobId, { action });
       if (action === "publish") {
+        if (result.pending) {
+          setJob(await api("generation/" + jobId));
+          return;
+        }
         finished.current = true;
         onComplete(result.courseId);
       } else if (action === "cancel") onCancel?.();
@@ -107,6 +111,18 @@ export function GenerationProgress({
         перезагрузить. Подготовка продолжится, когда вы вернётесь к заданию.
       </p>
       <progress max={job.totalStages} value={job.stage} />
+      {job.steps.some((s: Row) => s.role === "concept_registry") && (
+        <p>
+          В реестре подготовлено понятий:{" "}
+          {job.steps
+            .filter((s: Row) => s.role === "concept_registry")
+            .reduce(
+              (n: number, s: Row) => n + (s.output?.concepts?.length || 0),
+              0,
+            )}
+          . Подробные уроки будут опираться на этот реестр.
+        </p>
+      )}
       <p role="status">
         Готово этапов: {job.stage} из {job.totalStages}
         {job.status === "running" ? " · текущий запрос выполняется" : ""}
