@@ -12,6 +12,7 @@ import {
 import { HttpError } from "./auth";
 import { accessibleCourse } from "./service";
 import { aiWithFallback } from "./ai";
+import { artifactsView } from "./artifact-api";
 export async function assistantHistory(
   db: DB,
   userId: string,
@@ -28,9 +29,30 @@ export async function assistantHistory(
         [userId, courseId],
       )
     : [];
+  const messages = saved.map((m): Row => ({
+    ...m,
+    actions: json(m.actions, []),
+  }));
+  if (messages.some((m) => m.actions.some((a: Row) => a.artifact))) {
+    const current = new Map(
+      (await artifactsView(db, userId)).map((a) => [a.id, a]),
+    );
+    for (const message of messages)
+      message.actions = message.actions.map((a: Row) =>
+        a.artifact
+          ? {
+              ...a,
+              artifact: current.get(a.artifact.id) || {
+                ...a.artifact,
+                status: "unavailable",
+              },
+            }
+          : a,
+      );
+  }
   return [
     ...legacy.map((m): Row => ({ ...m, actions: [], legacy: true })),
-    ...saved.map((m): Row => ({ ...m, actions: json(m.actions, []) })),
+    ...messages,
   ]
     .sort((a, b) => a.created_at - b.created_at)
     .slice(-50);

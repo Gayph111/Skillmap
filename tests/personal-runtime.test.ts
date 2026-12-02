@@ -670,12 +670,12 @@ test("Custom games work outside equations, keep grading keys out of the sandbox,
   const f = await fixture();
   try {
     await insertCourse(f.db, "english", demoCourses.english);
-    const game = await generateInteractive(
-      f.db,
-      "a",
-      "english-l0",
-      "Создай мини-игру по английскому языку",
-    );
+    const reply = await assistantChat(f.db, "a", {
+      courseId: "english",
+      lessonId: "english-l0",
+      message: "Создай мини-игру по английскому языку",
+    });
+    const game = reply.actions[0].artifact;
     assert.equal(game.runtime, "interactive-v1");
     assert.equal(game.status, "preview");
     const saved = (await f.db.get(
@@ -691,6 +691,11 @@ test("Custom games work outside equations, keep grading keys out of the sandbox,
       artifactPost(f.db, "a", game.id, { action: "assessment" }),
     );
     await artifactPost(f.db, "a", game.id, { action: "activate" });
+    const history = await assistantHistory(f.db, "a", "english");
+    assert.equal(
+      history.find((m) => m.id === reply.id)!.actions[0].artifact.status,
+      "active",
+    );
     const check = await artifactPost(f.db, "a", game.id, {
       action: "assessment",
     });
