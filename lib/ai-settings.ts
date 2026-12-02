@@ -1,0 +1,21 @@
+export function requestedModel(role: string) {
+  return (
+    process.env["AI_MODEL_" + role.toUpperCase()] || process.env.AI_MODEL || ""
+  );
+}
+export function reasoningEffort(role: string): "low" | "medium" | "high" {
+  const configured =
+    process.env["AI_REASONING_" + role.toUpperCase()] ||
+    process.env.AI_REASONING_EFFORT;
+  if (configured === "low" || configured === "medium" || configured === "high")
+    return configured;
+  return [
+    "diagram",
+    "diagram_review",
+    "interactive",
+    "interactive_review",
+    "adaptation",
+  ].includes(role)
+    ? "medium"
+    : "low";
+}

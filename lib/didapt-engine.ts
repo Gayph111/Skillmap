@@ -1,4 +1,5 @@
 import { createLearningDiagram } from "./learning-diagram";
+import { generateInteractive } from "./interactive-generator";
 import { formats } from "./didapt-spec";
 import { changeLearningPath, pathLabels } from "./learning-path";
 import { featureAllowed, activeParticipant } from "./experiment-policy";
@@ -33,7 +34,6 @@ import {
 } from "./didapt-runtime";
 import { equationOf } from "./didapt-spec";
 import { aiWithFallback, aiProvider } from "./ai";
-import { generateArtifact } from "./artifact-runtime";
 export const toolNames = [
   "get_user_learning_profile",
   "get_learning_profile",
@@ -337,6 +337,28 @@ export const DidaptEngine = {
           "Схема готова. Нажмите на блоки, чтобы раскрыть пояснения. Она сохранена в чате и текущем уроке.",
       };
     }
+    if (["generate_minigame", "generate_simulation"].includes(op.tool)) {
+      if (!state.lesson)
+        throw new HttpError(
+          409,
+          "Выберите курс и урок, чтобы создать учебное задание.",
+        );
+      const artifact = await generateInteractive(
+        db,
+        userId,
+        state.lesson.id,
+        op.goal || context.request,
+        context.history,
+      );
+      return {
+        tool: op.tool,
+        status: "preview",
+        artifact,
+        url: `/course/${state.lesson.course_id}?lesson=${state.lesson.id}`,
+        summary:
+          "Создана личная интерактивная игра с собственными оформлением и логикой. Запустите предпросмотр и включите её в урок. После игры доступна отдельная проверка понимания.",
+      };
+    }
     if (["get_user_learning_profile", "get_learning_profile"].includes(op.tool))
       return {
         tool: op.tool,
@@ -432,27 +454,6 @@ export const DidaptEngine = {
         409,
         "Тренажёр не прошёл подготовку. Обычный урок доступен.",
       );
-    if (
-      ["generate_minigame", "generate_simulation"].includes(op.tool) &&
-      /уникальн|собственн|код|симуляци/i.test(context.request)
-    ) {
-      const artifact = await generateArtifact(
-        db,
-        userId,
-        lesson,
-        prepared,
-        context.request,
-      );
-      return {
-        tool: op.tool,
-        status: "preview",
-        artifact,
-        adaptation: prepared,
-        url: "/didapt-control",
-        summary:
-          "Сгенерирован собственный ограниченный HTML/CSS/JavaScript-компонент. Он проверен и сохранён как предпросмотр; для включения подтвердите его в центре DidApt. Обычный проверенный тренажёр уже сохранён в уроке.",
-      };
-    }
     return {
       tool: op.tool,
       status: "created",
@@ -479,12 +480,21 @@ export function localIntent(
       m,
     );
   const specificAction =
-    /карточ|flashcard|викторин|квиз|quiz|тест|мини.?игр|тренаж|симуляц|сопостав|таймлайн|хронолог|пошаг|т[её]мн|светл|палитр|цвет|дизайн|интерфейс|навигац|шрифт|размер.*текст|увелич.*текст|меню|виджет|профил|истори|ошиб|граф.*знани|курс|маршрут|программ/.test(m);
+    /карточ|flashcard|викторин|квиз|quiz|тест|мини.?игр|тренаж|симуляц|сопостав|таймлайн|хронолог|пошаг|т[её]мн|светл|палитр|цвет|дизайн|интерфейс|навигац|шрифт|размер.*текст|увелич.*текст|меню|виджет|профил|истори|ошиб|граф.*знани|курс|маршрут|программ/.test(
+      m,
+    );
   if (
     /не (рисуй|делай|создавай|используй)|без схем|без дидапт/.test(m) &&
     /схем|дидапт|didapt/.test(m)
   )
     return { operations: [] };
+  if (
+    /создай|сделай|добавь|сгенерируй|хочу|давай|построй/.test(m) &&
+    /мини.?игр|тренаж[её]р|симуляци|интерактивн.*виджет/.test(m)
+  )
+    return {
+      operations: [{ tool: "generate_minigame", goal: message.slice(0, 500) }],
+    };
   if (diagramRequest || (didaptRequest && !specificAction))
     return {
       operations: [{ tool: "create_diagram", goal: message.slice(0, 500) }],
@@ -653,8 +663,21 @@ export async function assistantActions(
     return reserved;
   }
   const results: Row[] = [];
+  let generated = false;
   for (const operation of plan.operations) {
     try {
+      if (
+        ["generate_minigame", "generate_simulation", "create_diagram"].includes(
+          operation.tool,
+        )
+      ) {
+        if (generated)
+          throw new HttpError(
+            409,
+            "Создаём один новый интерактивный материал за сообщение. Остальные схемы и игры запросите следующим сообщением.",
+          );
+        generated = true;
+      }
       results.push(
         await DidaptEngine.execute(db, userId, operation, {
           ...input,

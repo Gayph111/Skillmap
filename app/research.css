@@ -566,11 +566,54 @@
   overflow-x: auto;
   margin: 12px 0;
   border-radius: 12px;
+  max-height: 640px;
+  overflow: auto;
 }
 .diagram-canvas svg {
   display: block;
   width: 100%;
-  max-height: 680px;
+  height: auto;
+}
+.diagram-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin: 10px 0;
+}
+.diagram-toolbar .button {
+  padding: 7px 10px;
+  font-size: 12px;
+}
+.diagram-edge rect {
+  fill: var(--surface);
+}
+.diagram-dialog {
+  width: min(1100px, 96vw);
+  max-height: 94vh;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  background: var(--surface);
+  color: var(--text);
+}
+.diagram-dialog::backdrop {
+  background: #091b16b8;
+}
+.diagram-dialog > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.diagram-dialog .learning-diagram {
+  border: 0;
+  margin: 0;
+  padding: 14px 0;
+}
+.diagram-dialog .diagram-canvas {
+  max-height: 60vh;
+}
+.learning-diagram.compact > .diagram-canvas {
+  max-height: 260px;
 }
 .diagram-edge {
   color: #7d9c89;
@@ -631,7 +674,7 @@
 .learning-diagram.compact {
   padding: 10px;
 }
-.learning-diagram.compact .diagram-canvas {
+.learning-diagram.compact > .diagram-canvas {
   margin: 8px 0;
 }
 .lesson-diagrams {

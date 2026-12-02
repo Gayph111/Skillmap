@@ -1,5 +1,9 @@
 import { z } from "zod";
-import { diagramSchema } from "./diagram-contract";
+import { diagramDraftSchema, diagramReviewSchema } from "./diagram-quality";
+import {
+  interactiveSchema,
+  interactiveReviewSchema,
+} from "./interactive-contract";
 import { primitiveNames } from "./types";
 type Schema = Record<string, any>;
 const text = { type: "string" };
@@ -46,7 +50,10 @@ const activeQuestion = object({
   explanation: text,
 });
 export const codexOutputSchemas: Record<string, Schema> = {
-  diagram: z.toJSONSchema(diagramSchema),
+  diagram: z.toJSONSchema(diagramDraftSchema),
+  diagram_review: z.toJSONSchema(diagramReviewSchema),
+  interactive: z.toJSONSchema(interactiveSchema),
+  interactive_review: z.toJSONSchema(interactiveReviewSchema),
   artifact: object({
     title: text,
     html: text,

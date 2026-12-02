@@ -1,4 +1,5 @@
 import { diagramsForLesson } from "../lib/learning-diagram";
+import { generateInteractive } from "../lib/interactive-generator";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
@@ -202,7 +203,7 @@ test("Assistant executes real tools once, previews complex widgets, explains the
       message: "Что умеет DidApt?",
     });
     assert.equal(facts.provider, "platform-registry");
-    assert.match(facts.content, /проверенн|утверждённ/);
+    assert.match(facts.content, /отдельным контрольным заданием/);
     assert.equal(facts.actions.length, 0);
     const failed = await assistantChat(f.db, "b", {
       message: "Создай уникальную мини-игру",
@@ -602,6 +603,76 @@ test("Explicit Didapt diagram is drawn, saved, idempotent and isolated from othe
       ).length,
       0,
     );
+  } finally {
+    f.close();
+  }
+});
+
+test("Custom games work outside equations, keep grading keys out of the sandbox, persist versions and enforce ownership/source revision", async () => {
+  const f = await fixture();
+  try {
+    await insertCourse(f.db, "english", demoCourses.english);
+    const game = await generateInteractive(
+      f.db,
+      "a",
+      "english-l0",
+      "Создай мини-игру по английскому языку",
+    );
+    assert.equal(game.runtime, "interactive-v1");
+    assert.equal(game.status, "preview");
+    const saved = (await f.db.get(
+        "SELECT * FROM personal_artifacts WHERE id=?",
+        [game.id],
+      ))!,
+      config = json(saved.config);
+    const html = await artifactHTML(f.db, "a", game.id);
+    assert.match(html, /new Worker/);
+    assert.ok(!html.includes(config.check.prompt));
+    await assert.rejects(artifactHTML(f.db, "b", game.id));
+    await assert.rejects(
+      artifactPost(f.db, "a", game.id, { action: "assessment" }),
+    );
+    await artifactPost(f.db, "a", game.id, { action: "activate" });
+    const check = await artifactPost(f.db, "a", game.id, {
+      action: "assessment",
+    });
+    assert.equal("answer" in check, false);
+    assert.equal(check.lesson_id, "english-l0");
+    assert.equal(check.options.length, 2);
+    assert.equal(
+      (await artifactPost(f.db, "a", game.id, { action: "assessment" })).id,
+      check.id,
+    );
+    await assert.rejects(
+      artifactPost(f.db, "a", game.id, {
+        action: "check",
+        x: 1,
+        y: 2,
+        answer: 3,
+        requestId: randomUUID(),
+      }),
+    );
+    assert.equal(
+      (await f.db.get("SELECT COUNT(*) AS n FROM exercise_attempts"))!.n,
+      0,
+    );
+    const next = await generateInteractive(
+      f.db,
+      "a",
+      "english-l0",
+      "Создай другую игру по английскому",
+    );
+    await artifactPost(f.db, "a", next.id, { action: "activate" });
+    assert.equal(
+      (await f.db.get("SELECT status FROM personal_artifacts WHERE id=?", [
+        game.id,
+      ]))!.status,
+      "paused",
+    );
+    await f.db.run(
+      "UPDATE lessons SET content=content||' Новая версия.' WHERE id='english-l0'",
+    );
+    await assert.rejects(artifactHTML(f.db, "a", next.id));
   } finally {
     f.close();
   }

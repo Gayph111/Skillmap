@@ -1,7 +1,7 @@
 "use client";
 import { KnowledgeGraph } from "./knowledge-graph";
 import { LessonPreparation } from "./generation-progress";
-import { useState, useEffect, useRef } from "react";
+import { useState, useEffect, useRef, useCallback } from "react";
 import { usePathname, useSearchParams } from "next/navigation";
 import {
   Play,
@@ -906,6 +906,21 @@ function LessonPage({
     [selection, setSelection] = useState("");
   const [learningStage, setLearningStage] = useState(autoPractice ? 4 : 0);
   const started = useRef(Date.now());
+  const reloadArtifacts = useCallback(async () => {
+    if (!lessonId) return;
+    const artifacts = await api(
+      "artifacts?lesson=" + encodeURIComponent(lessonId),
+    );
+    setLoaded((previous) => (previous ? { ...previous, artifacts } : previous));
+  }, [lessonId]);
+  useEffect(() => {
+    const update = () => {
+      void reloadArtifacts().catch((e) => setError(e.message));
+    };
+    window.addEventListener("skillmap-artifacts-updated", update);
+    return () =>
+      window.removeEventListener("skillmap-artifacts-updated", update);
+  }, [reloadArtifacts]);
   useEffect(() => {
     if (!lessonId) return;
     api("lessons/" + lessonId)
@@ -1158,13 +1173,20 @@ function LessonPage({
               <ArtifactFrame
                 key={a.id}
                 artifact={a}
-                onChanged={() => location.reload()}
+                onChanged={() => {
+                  void reloadArtifacts().catch((e) => setError(e.message));
+                }}
+                onResult={(result) => {
+                  if (result.score >= 0.6) setPassed(true);
+                  void refresh();
+                }}
               />
             ))}
           <LessonDiagrams
             key={`diagrams-${l.id}`}
             lessonId={l.id}
             initial={loaded.diagrams}
+            courseId={l.course_id}
           />
           {loaded.didaptAvailable && (
             <DidaptPanel

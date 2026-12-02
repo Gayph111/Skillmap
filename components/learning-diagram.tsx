@@ -1,39 +1,53 @@
 "use client";
-import { useEffect, useId, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import {
   diagramLayout,
+  diagramLines,
   type LearningDiagramData,
   type SavedDiagram,
 } from "@/lib/diagram-contract";
-import { RichText } from "./ui";
-function lines(text: string) {
-  const words = text
-      .split(/\s+/)
-      .flatMap((word) => word.match(/.{1,23}/gu) || []),
-    out: string[] = [];
-  let current = "";
-  for (const word of words) {
-    if ((current + " " + word).length > 23 && current) {
-      out.push(current);
-      current = word;
-    } else current += (current ? " " : "") + word;
-  }
-  if (current) out.push(current);
-  return out
-    .slice(0, 3)
-    .map((s, i) => (i === 2 && out.length > 3 ? s.slice(0, 21) + "…" : s));
-}
+import { RichText, api } from "./ui";
 export function LearningDiagram({
   diagram,
   compact = false,
+  allowExpand = true,
 }: {
   diagram: LearningDiagramData;
   compact?: boolean;
+  allowExpand?: boolean;
 }) {
   const [selected, setSelected] = useState(diagram.nodes[0].id),
+    [expanded, setExpanded] = useState(false),
+    [direction, setDirection] = useState<"TB" | "LR">("TB"),
+    [zoom, setZoom] = useState(1);
+  const dialog = useRef<HTMLDialogElement>(null),
+    canvas = useRef<HTMLDivElement>(null),
     marker = useId().replace(/:/g, ""),
-    layout = diagramLayout(diagram),
+    layout = diagramLayout(diagram, direction),
     node = diagram.nodes.find((n) => n.id === selected) || diagram.nodes[0];
+  const [canvasWidth, setCanvasWidth] = useState(640);
+  const [fitHeight, setFitHeight] = useState(480);
+  useEffect(() => {
+    const element = canvas.current;
+    if (!element) return;
+    const measure = () => {
+      setCanvasWidth(element.clientWidth);
+      setFitHeight(compact ? 240 : Math.min(560, window.innerHeight * 0.48));
+    };
+    const observer = new ResizeObserver(measure);
+    observer.observe(element);
+    measure();
+    return () => observer.disconnect();
+  }, [compact]);
+  const fit = Math.min(
+    canvasWidth / layout.width,
+    fitHeight / layout.height,
+    1.25,
+  );
+  useEffect(() => {
+    if (expanded) dialog.current?.showModal();
+    else dialog.current?.close();
+  }, [expanded]);
   return (
     <figure
       className={"learning-diagram " + (compact ? "compact" : "")}
@@ -44,13 +58,52 @@ export function LearningDiagram({
         <h3>{diagram.title}</h3>
         <p>{diagram.summary}</p>
       </figcaption>
-      <div className="diagram-canvas">
+      <div className="diagram-toolbar">
+        {allowExpand && (
+          <button className="button quiet" onClick={() => setExpanded(true)}>
+            Развернуть схему
+          </button>
+        )}
+        {!compact && (
+          <>
+            <button
+              className="button quiet"
+              onClick={() => {
+                setDirection((d) => (d === "TB" ? "LR" : "TB"));
+                setZoom(1);
+              }}
+            >
+              {direction === "TB"
+                ? "Расположить горизонтально"
+                : "Расположить вертикально"}
+            </button>
+            <button
+              className="button quiet"
+              aria-label="Уменьшить схему"
+              onClick={() => setZoom((z) => Math.max(0.7, z - 0.2))}
+            >
+              −
+            </button>
+            <button className="button quiet" onClick={() => setZoom(1)}>
+              Вписать
+            </button>
+            <button
+              className="button quiet"
+              aria-label="Увеличить схему"
+              onClick={() => setZoom((z) => Math.min(2, z + 0.2))}
+            >
+              +
+            </button>
+          </>
+        )}
+      </div>
+      <div className="diagram-canvas" ref={canvas}>
         <svg
           viewBox={`0 0 ${layout.width} ${layout.height}`}
           style={{
-            minWidth: compact
-              ? Math.min(layout.width, 480)
-              : Math.min(layout.width, 640),
+            width: layout.width * fit * zoom,
+            height: layout.height * fit * zoom,
+            marginInline: "auto",
           }}
           aria-label={diagram.title}
           role="group"
@@ -68,34 +121,40 @@ export function LearningDiagram({
               <path d="M 0 0 L 10 5 L 0 10 z" fill="currentColor" />
             </marker>
           </defs>
-          {diagram.edges.map((edge, i) => {
-            const a = layout.nodes.find((n) => n.id === edge.from)!,
-              b = layout.nodes.find((n) => n.id === edge.to)!,
-              x1 = a.x + 210,
-              y1 = a.y + 42,
-              x2 = b.x,
-              y2 = b.y + 42;
-            return (
-              <g className="diagram-edge" key={i}>
-                <path
-                  d={`M${x1} ${y1} C${x1 + 50} ${y1},${x2 - 50} ${y2},${x2 - 7} ${y2}`}
-                  markerEnd={`url(#${marker})`}
-                />
-                {edge.label && (
+          {layout.edges.map((e, i) => (
+            <g className="diagram-edge" key={i}>
+              <path
+                d={(e.points || [])
+                  .map(
+                    (p: { x: number; y: number }, j: number) =>
+                      `${j ? "L" : "M"}${p.x},${p.y}`,
+                  )
+                  .join(" ")}
+                markerEnd={`url(#${marker})`}
+              />
+              {e.label && (
+                <g transform={`translate(${e.x || 0},${e.y || 0})`}>
+                  <rect
+                    x={-78}
+                    y={-diagramLines(e.label, 22).length * 7.5 - 5}
+                    width="156"
+                    height={diagramLines(e.label, 22).length * 15 + 10}
+                    rx="5"
+                  />
                   <text
-                    x={(x1 + x2) / 2}
-                    y={(y1 + y2) / 2 - 10}
                     textAnchor="middle"
+                    y={-(diagramLines(e.label, 22).length - 1) * 7.5 + 4}
                   >
-                    <title>{edge.label}</title>
-                    {edge.label.length > 19
-                      ? edge.label.slice(0, 18) + "…"
-                      : edge.label}
+                    {diagramLines(e.label, 22).map((line, j) => (
+                      <tspan key={j} x="0" dy={j ? 15 : 0}>
+                        {line}
+                      </tspan>
+                    ))}
                   </text>
-                )}
-              </g>
-            );
-          })}
+                </g>
+              )}
+            </g>
+          ))}
           {layout.nodes.map((n) => (
             <g
               key={n.id}
@@ -114,14 +173,14 @@ export function LearningDiagram({
               }}
             >
               <title>{n.label}</title>
-              <rect width="210" height="84" rx="13" />
+              <rect width={n.width} height={n.height} rx="13" />
               <text
-                x="105"
-                y={42 - (lines(n.label).length - 1) * 9}
+                x={n.width / 2}
+                y={n.height / 2 - (diagramLines(n.label).length - 1) * 9.5 + 4}
                 textAnchor="middle"
               >
-                {lines(n.label).map((line, i) => (
-                  <tspan key={i} x="105" dy={i ? 18 : 0}>
+                {diagramLines(n.label).map((line, i) => (
+                  <tspan key={i} x={n.width / 2} dy={i ? 19 : 0}>
                     {line}
                   </tspan>
                 ))}
@@ -130,38 +189,63 @@ export function LearningDiagram({
           ))}
         </svg>
       </div>
-      <div className="diagram-detail" aria-live="polite">
-        <strong>{node.label}</strong>
-        <RichText>{node.detail}</RichText>
-        {diagram.edges
-          .filter((edge) => edge.from === node.id || edge.to === node.id)
-          .map((edge, i) => (
-            <p key={i} className="diagram-relation">
-              {diagram.nodes.find((n) => n.id === edge.from)?.label}
-              {" → "}
-              {diagram.nodes.find((n) => n.id === edge.to)?.label}
-              {edge.label && <span>: {edge.label}</span>}
-            </p>
-          ))}
-      </div>
+      {!compact && (
+        <div className="diagram-detail" aria-live="polite">
+          <strong>{node.label}</strong>
+          <RichText>{node.detail}</RichText>
+          {diagram.edges
+            .filter((e) => e.from === node.id || e.to === node.id)
+            .map((e, i) => (
+              <p key={i} className="diagram-relation">
+                {diagram.nodes.find((n) => n.id === e.from)?.label}
+                {" → "}
+                {diagram.nodes.find((n) => n.id === e.to)?.label}
+                {e.label && <span>: {e.label}</span>}
+              </p>
+            ))}
+        </div>
+      )}
       <small>
-        Нажмите на блок, чтобы раскрыть пояснение. Схема основана на материале
-        текущего урока.
+        {compact
+          ? "Откройте крупную схему, чтобы изучить блоки и связи."
+          : "Нажмите на блок для пояснения. Подписи связей показаны полностью."}
       </small>
+      {allowExpand && (
+        <dialog
+          ref={dialog}
+          className="diagram-dialog"
+          onCancel={() => setExpanded(false)}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setExpanded(false);
+          }}
+        >
+          <header>
+            <strong>Схема урока</strong>
+            <button className="button quiet" onClick={() => setExpanded(false)}>
+              Закрыть
+            </button>
+          </header>
+          {expanded && (
+            <LearningDiagram diagram={diagram} allowExpand={false} />
+          )}
+        </dialog>
+      )}
     </figure>
   );
 }
 export function LessonDiagrams({
   lessonId,
+  courseId,
   initial = [],
 }: {
   lessonId: string;
+  courseId?: string;
   initial?: SavedDiagram[];
 }) {
   const [diagrams, setDiagrams] = useState(initial);
-  useEffect(() => {
-    setDiagrams(initial);
-  }, [lessonId, initial]);
+  const [busy, setBusy] = useState(false),
+    [error, setError] = useState("");
+  useEffect(() => setDiagrams(initial), [lessonId, initial]);
   useEffect(() => {
     const update = (event: Event) => {
       const d = (event as CustomEvent<SavedDiagram>).detail;
@@ -176,6 +260,44 @@ export function LessonDiagrams({
   if (!diagrams.length) return null;
   return (
     <section id="didapt-diagrams" className="lesson-diagrams">
+      <button
+        className="button quiet"
+        disabled={busy}
+        onClick={async () => {
+          setBusy(true);
+          setError("");
+          try {
+            const reply = await api("assistant", {
+              lessonId,
+              courseId,
+              message:
+                "Перестрой схему «" +
+                diagrams[0].title +
+                "» по текущему уроку. Проверь смысл и направление каждой связи.",
+              requestId: crypto.randomUUID(),
+            });
+            const action = reply.actions?.find((a: any) => a.diagram);
+            if (!action)
+              throw Error(reply.content || "Не удалось пересоздать схему.");
+            window.dispatchEvent(
+              new CustomEvent("skillmap-diagram-created", {
+                detail: action.diagram,
+              }),
+            );
+          } catch (e) {
+            setError((e as Error).message);
+          } finally {
+            setBusy(false);
+          }
+        }}
+      >
+        {busy ? "Проверяем понятия и связи…" : "Пересоздать схему по уроку"}
+      </button>
+      {error && (
+        <p role="alert" className="error">
+          {error}
+        </p>
+      )}
       <LearningDiagram diagram={diagrams[0]} />
       {diagrams.length > 1 && (
         <details>

@@ -111,7 +111,7 @@ import {
 import type { LearnerState } from "@/lib/types";
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
-export const maxDuration = 240;
+export const maxDuration = 300;
 type Context = { params: Promise<{ path: string[] }> };
 const respond = (data: any, status = 200) =>
   NextResponse.json(data, {
@@ -277,15 +277,17 @@ async function getRoute(request: Request, context: Context) {
       );
       if (!artifact || !["preview", "active"].includes(artifact.status))
         throw new HttpError(404, "Компонент не найден.");
-      const { renderArtifact } = await import("@/lib/artifact-runtime");
-      return new Response(renderArtifact(json(artifact.config), artifact.id), {
-        headers: {
-          "Content-Type": "text/html; charset=utf-8",
-          "Cache-Control": "no-store",
-          "Content-Security-Policy": "frame-ancestors 'self'",
-          "X-Content-Type-Options": "nosniff",
+      return new Response(
+        await artifactHTML(db, artifact.user_id, artifact.id),
+        {
+          headers: {
+            "Content-Type": "text/html; charset=utf-8",
+            "Cache-Control": "no-store",
+            "Content-Security-Policy": "frame-ancestors 'self'",
+            "X-Content-Type-Options": "nosniff",
+          },
         },
-      });
+      );
     }
     if (p[0] === "research" && p[1] === "forms") {
       const { requireResearcher } = await import("@/lib/experiment-policy");

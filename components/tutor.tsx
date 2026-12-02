@@ -1,5 +1,6 @@
 "use client";
 import { LearningDiagram } from "./learning-diagram";
+import { ArtifactFrame } from "./artifact-frame";
 import { useState, useEffect, useRef } from "react";
 import { Sparkles, Send, MessageCircle, Plus } from "lucide-react";
 import { api, RichText } from "./ui";
@@ -25,6 +26,7 @@ export function Tutor({
   const [messages, setMessages] = useState<Row[]>([]),
     [text, setText] = useState(""),
     [busy, setBusy] = useState(false),
+    [busyLabel, setBusyLabel] = useState("Готовим объяснение…"),
     [error, setError] = useState("");
   const end = useRef<HTMLDivElement>(null);
   const requestId = useRef<string | null>(null);
@@ -50,6 +52,13 @@ export function Tutor({
   async function send(message = text) {
     if (!message.trim() || busy) return;
     setBusy(true);
+    setBusyLabel(
+      /игр|симуляц|интерактивн.*(?:виджет|компонент|тренаж)/i.test(message)
+        ? "Создаём игру и проверяем логику. Это может занять несколько минут…"
+        : /схем|диаграм|наглядн/i.test(message)
+          ? "Строим схему и проверяем смысл связей…"
+          : "Готовим ответ и выполняем запрос…",
+    );
     setError("");
     setText("");
     const temporary = {
@@ -135,6 +144,7 @@ export function Tutor({
                 "Не получается. Помоги разобраться",
                 "Сделай тёмную тему и увеличь текст",
                 "Покажи схему через Дидапт",
+                "Создай мини-игру по теме урока",
                 "Что умеет DidApt?",
               ].map((p) => (
                 <button key={p} onClick={() => send(p)}>
@@ -171,6 +181,39 @@ export function Tutor({
                           : "Результат сохранён"}
                 </span>
                 {a.diagram && <LearningDiagram diagram={a.diagram} compact />}
+                {a.artifact && (
+                  <ArtifactFrame
+                    artifact={a.artifact}
+                    onChanged={() =>
+                      api(
+                        "artifacts?lesson=" +
+                          encodeURIComponent(lessonId || ""),
+                      )
+                        .then((items) => {
+                          const updated = items.find(
+                            (x: Row) => x.id === a.artifact.id,
+                          );
+                          if (updated)
+                            setMessages((list) =>
+                              list.map((item) =>
+                                item.id === m.id
+                                  ? {
+                                      ...item,
+                                      actions: item.actions.map(
+                                        (v: Row, j: number) =>
+                                          j === i
+                                            ? { ...v, artifact: updated }
+                                            : v,
+                                      ),
+                                    }
+                                  : item,
+                              ),
+                            );
+                        })
+                        .catch((e) => setError(e.message))
+                    }
+                  />
+                )}
                 {a.url && (
                   <a className="button quiet" href={a.url}>
                     Открыть результат
@@ -224,7 +267,7 @@ export function Tutor({
           <div className="thinking">
             <span />
             <span />
-            <span /> Готовим объяснение…
+            <span /> {busyLabel}
           </div>
         )}
         <div ref={end} />

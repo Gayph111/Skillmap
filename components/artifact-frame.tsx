@@ -2,17 +2,23 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "./ui";
 import type { Row } from "@/lib/types";
+import type { Exercise } from "@/lib/types";
+import { Practice } from "./practice";
 export function ArtifactFrame({
   artifact,
   onChanged,
+  onResult,
 }: {
   artifact: Row;
   onChanged?: () => void;
+  onResult?: (r: Row) => void;
 }) {
   const [running, setRunning] = useState(false),
     [error, setError] = useState(""),
     [feedback, setFeedback] = useState(""),
     [busy, setBusy] = useState(false);
+  const [assessment, setAssessment] = useState<Exercise | null>(null),
+    extended = artifact.runtime === "interactive-v1";
   const frame = useRef<HTMLIFrameElement>(null),
     pending = useRef(false),
     seen = useRef(new Set<string>());
@@ -93,15 +99,17 @@ export function ArtifactFrame({
       <h3>{artifact.title}</h3>
       <p>
         {artifact.status === "preview"
-          ? "Предпросмотр собственного компонента: он ещё не включён в урок."
+          ? "Новая мини-игра готова. Попробуйте её и добавьте в свой урок."
           : artifact.status === "active"
-            ? "Собственный компонент включён. Ответ проверяет сервер."
+            ? extended
+              ? "Игра сохранена в уроке. После неё проверьте понимание новым заданием."
+              : "Собственный компонент включён. Ответ проверяет сервер."
             : "Компонент выключен или не прошёл проверку."}
       </p>
       <div className="personal-actions">
         {["preview", "active"].includes(artifact.status) && (
           <button className="button quiet" onClick={() => setRunning(!running)}>
-            {running ? "Закрыть компонент" : "Открыть в изолированной среде"}
+            {running ? "Закрыть игру" : "Запустить мини-игру"}
           </button>
         )}
         {["preview", "paused"].includes(artifact.status) && (
@@ -110,7 +118,7 @@ export function ArtifactFrame({
             disabled={busy}
             onClick={() => action("activate")}
           >
-            Подтвердить и включить в урок
+            Добавить в урок
           </button>
         )}
         {artifact.status === "active" && (
@@ -130,6 +138,42 @@ export function ArtifactFrame({
           src={`/api/artifacts/${artifact.id}/render`}
           sandbox="allow-scripts"
           referrerPolicy="no-referrer"
+        />
+      )}
+      {extended && artifact.status === "active" && (
+        <button
+          className="button forest"
+          disabled={busy}
+          onClick={async () => {
+            setBusy(true);
+            setError("");
+            try {
+              setAssessment(
+                await api(`artifacts/${artifact.id}`, { action: "assessment" }),
+              );
+            } catch (e) {
+              setError((e as Error).message);
+            } finally {
+              setBusy(false);
+            }
+          }}
+        >
+          Проверить понимание новым заданием
+        </button>
+      )}
+      {assessment && (
+        <Practice
+          key={assessment.id}
+          exercise={assessment}
+          lessonStarted={Date.now()}
+          onResult={(r) => {
+            setFeedback(
+              r.score >= 0.6
+                ? "Понимание проверено отдельным заданием."
+                : "Разберите обратную связь и попробуйте ещё раз.",
+            );
+            onResult?.(r);
+          }}
         />
       )}
       {feedback && <p role="status">{feedback}</p>}

@@ -56,6 +56,9 @@ export function sanitizeAIInput(value: unknown): any {
   return value;
 }
 export function outputTokenLimit(role: string) {
+  if (role === "interactive") return 10000;
+  if (role === "diagram") return 5000;
+  if (role === "interactive_review" || role === "diagram_review") return 2000;
   return role === "curriculum_pedagogy" || role === "curriculum_refiner"
     ? 7000
     : role === "curriculum_architect"
