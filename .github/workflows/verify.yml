@@ -1,0 +1,59 @@
+name: Verify application
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      AI_PROVIDER: demo
+      AI_ALLOW_DEMO_FALLBACK: 'true'
+      SQLITE_PATH: /tmp/skillmap-ci.db
+      DIDAPT_V2_ENABLED: 'false'
+      ALLOW_DEMO_AUTH: 'true'
+      ALLOW_DEMO_TOOLS: 'true'
+      TEST_URL: http://127.0.0.1:3001
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm run lint
+      - run: npm run build
+      - name: Start isolated test server
+        run: |
+          npm start -- --port 3001 > /tmp/skillmap-server.log 2>&1 &
+          for i in $(seq 1 60); do curl --fail http://127.0.0.1:3001/api/health && exit 0; sleep 1; done
+          exit 1
+      - run: npm test
+
+  postgres:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: test-only-password
+          POSTGRES_DB: skillmap_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd pg_isready --health-interval 5s
+          --health-timeout 5s --health-retries 10
+    env:
+      DATABASE_URL: postgresql://postgres:test-only-password@localhost:5432/skillmap_test
+      RUN_MIGRATIONS: 'true'
+      AUTO_SEED: 'false'
+      AI_PROVIDER: demo
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+      - run: npm ci
+      - run: npx tsx --test tests/research.test.ts

@@ -1,0 +1,50 @@
+{
+  "name": "skillmap-ai",
+  "version": "1.0.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev --hostname 127.0.0.1",
+    "build": "next build",
+    "start": "next start --hostname 127.0.0.1",
+    "typecheck": "tsc --noEmit",
+    "test": "tsx --test tests/*.test.ts",
+    "db:seed": "tsx scripts/seed.ts",
+    "lint": "eslint app components lib scripts",
+    "db:migrate": "tsx scripts/migrate.ts",
+    "deployment:check": "tsx scripts/deployment-check.ts"
+  },
+  "dependencies": {
+    "@neondatabase/serverless": "^1.2.2",
+    "exceljs": "^4.4.0",
+    "katex": "^0.19.1",
+    "lucide-react": "^0.468.0",
+    "next": "^16.4.6",
+    "openai": "^7.66.0",
+    "pg": "^8.13.0",
+    "react": "^19.2.0",
+    "react-dom": "^19.2.0",
+    "react-markdown": "^10.0.0",
+    "rehype-katex": "^7.0.0",
+    "remark-gfm": "^4.0.0",
+    "remark-math": "^6.0.0",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.1",
+    "@types/node": "^22.0.0",
+    "@types/pg": "^8.11.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "eslint": "^9.39.5",
+    "eslint-config-next": "^16.4.6",
+    "tsx": "^4.19.0",
+    "typescript": "^5.7.0"
+  },
+  "engines": {
+    "node": "22.x"
+  },
+  "overrides": {
+    "uuid": "^11.1.1",
+    "katex": "^0.19.1"
+  }
+}

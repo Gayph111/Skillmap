@@ -1,0 +1,946 @@
+import { AIContractError, parseModelJSON } from "./ai-contract";
+import { z } from "zod";
+import { randomUUID, createHash } from "node:crypto";
+import { json, type DB } from "./db";
+import type { Row } from "./types";
+import { HttpError } from "./auth";
+import { GatewayError } from "./ai-gateway";
+import { aiWithFallback, type Role } from "./ai";
+import { withOperation } from "./operation-context";
+import { recordTrace } from "./system-traces";
+import {
+  normalizedCurriculumRequest,
+  normalizedAssessmentDesign,
+  curriculumStages,
+  intentAnalysisSchema,
+  domainMapSchema,
+  blueprintSchema,
+  assessmentDesignSchema,
+  curriculumReviewSchema,
+  lessonMaterialSchema,
+  validateBlueprint,
+  graphErrors,
+} from "./curriculum-contracts";
+import { expressionValue } from "./artifact-runtime";
+import { accessibleLesson, enroll } from "./service";
+const digest = (value: unknown) =>
+  createHash("sha256").update(JSON.stringify(value)).digest("hex");
+async function lockJob(db: DB, id: string, userId: string) {
+  return db.get(
+    "SELECT * FROM generation_jobs WHERE id=? AND user_id=?" +
+      (process.env.DATABASE_URL?.startsWith("postgres") ? " FOR UPDATE" : ""),
+    [id, userId],
+  );
+}
+export async function createGenerationJob(
+  db: DB,
+  userId: string,
+  kind: "curriculum" | "lesson",
+  input: Row,
+  lessonId?: string,
+) {
+  return db.tx(async (tx) => {
+    if (process.env.DATABASE_URL?.startsWith("postgres"))
+      await tx.get("SELECT pg_advisory_xact_lock(hashtext(?))", [userId]);
+    const running = await tx.get(
+      "SELECT * FROM generation_jobs WHERE user_id=? AND kind=? AND status IN ('pending','running','review') AND COALESCE(lesson_id,'')=? ORDER BY created_at DESC LIMIT 1",
+      [userId, kind, lessonId || ""],
+    );
+    if (running) {
+      if (kind === "lesson" || digest(json(running.input)) === digest(input))
+        return generationJobView(tx, userId, running.id);
+      throw new HttpError(
+        409,
+        "Сначала завершите или отмените текущее создание курса.",
+      );
+    }
+    const id = randomUUID();
+    await tx.run(
+      "INSERT INTO generation_jobs(id,user_id,kind,status,input,lesson_id,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
+      [
+        id,
+        userId,
+        kind,
+        "pending",
+        JSON.stringify(input),
+        lessonId || null,
+        Date.now(),
+        Date.now(),
+      ],
+    );
+    await recordTrace(
+      tx,
+      "Curriculum Engine",
+      kind + "_queued",
+      "completed",
+      { kind },
+      { jobCreated: true },
+    );
+    return generationJobView(tx, userId, id);
+  });
+}
+export async function generationJobView(db: DB, userId: string, id: string) {
+  const job = await db.get(
+    "SELECT * FROM generation_jobs WHERE id=? AND user_id=?",
+    [id, userId],
+  );
+  if (!job) throw new HttpError(404, "Задание генерации не найдено.");
+  const steps = await db.all(
+    "SELECT ordinal,role,status,duration_ms,created_at,output FROM generation_steps WHERE job_id=? ORDER BY ordinal",
+    [id],
+  );
+  const diagnostic = await db.get(
+    "SELECT issues FROM generation_candidates WHERE job_id=? AND stage=? ORDER BY created_at DESC LIMIT 1",
+    [id, job.stage],
+  );
+  return {
+    validationIssues: diagnostic ? json(diagnostic.issues, []) : [],
+    id: job.id,
+    kind: job.kind,
+    status: job.status,
+    stage: job.stage,
+    totalStages: job.kind === "curriculum" ? 9 : 2,
+    errorCode: job.error_code,
+    courseId: job.course_id,
+    lessonId: job.lesson_id,
+    result: json(job.output),
+    steps: steps.map((s) => ({ ...s, output: json(s.output) })),
+    leaseUntil: job.lease_until,
+    updatedAt: job.updated_at,
+  };
+}
+async function contextFor(db: DB, job: Row) {
+  const steps = await db.all(
+      "SELECT ordinal,output,created_at FROM generation_steps WHERE job_id=? ORDER BY ordinal",
+      [job.id],
+    ),
+    result = Object.fromEntries(steps.map((s) => [s.ordinal, json(s.output)])),
+    input = normalizedCurriculumRequest(json(job.input));
+  return {
+    input,
+    steps: result,
+    intent: result[0],
+    domain: result[2]?.domain || result[1],
+    blueprint: result[6] || result[3],
+    assessment: normalizedAssessmentDesign(result[7] || result[4]),
+    expert: result[2]?.review,
+    critic:
+      json(
+        steps
+          .filter((s) => s.ordinal >= 950 && s.ordinal < 1000)
+          .sort((a, b) => a.created_at - b.created_at)
+          .at(-1)?.output,
+        null,
+      ) || result[5],
+  };
+}
+export function reviewBlocking(review: Row) {
+  return (
+    review.issues.some((i: Row) =>
+      ["critical", "major"].includes(i.severity),
+    ) ||
+    (review.verdict === "revise" && review.issues.length === 0)
+  );
+}
+
+export function validateLessonMaterial(raw: unknown) {
+  const material = lessonMaterialSchema.parse(raw);
+  let independent = false;
+  for (const ex of material.practice) {
+    if (
+      ex.kind === "choice" &&
+      (ex.options.length < 2 ||
+        !ex.options.includes(String(ex.answer)) ||
+        new Set(ex.options).size !== ex.options.length)
+    )
+      throw new HttpError(422, "Варианты ответа не соответствуют проверке.");
+    if (ex.kind === "number") {
+      if (!ex.calculation || /[a-z]/i.test(ex.calculation))
+        throw new HttpError(
+          422,
+          "Для числового ответа нужно независимое арифметическое вычисление.",
+        );
+      const value = expressionValue(ex.calculation, 0, 0);
+      if (
+        !Number.isFinite(Number(ex.answer)) ||
+        Math.abs(value - Number(ex.answer)) > 1e-6
+      )
+        throw new HttpError(422, "Арифметическая проверка ответа не пройдена.");
+    }
+    if (
+      ["open", "explain", "project"].includes(ex.kind) &&
+      ex.rubric.length < 2
+    )
+      throw new HttpError(422, "Открытому заданию нужны измеримые критерии.");
+    if (["choice", "number", "text"].includes(ex.kind)) independent = true;
+  }
+  if (!independent)
+    throw new HttpError(
+      422,
+      "Нет независимо проверяемого закрытого упражнения.",
+    );
+  return material;
+}
+export async function advanceGenerationJob(db: DB, userId: string, id: string) {
+  const token = randomUUID(),
+    job = await db.tx(async (tx) => {
+      const row = await lockJob(tx, id, userId);
+      if (!row) throw new HttpError(404, "Задание не найдено.");
+      if (["completed", "review", "cancelled", "failed"].includes(row.status))
+        return row;
+      if (row.lease_until > Date.now())
+        throw new HttpError(409, "Текущий этап уже выполняется.");
+      const claimed = await tx.get(
+        "UPDATE generation_jobs SET status='running',lease_token=?,lease_until=?,attempts=attempts+1,updated_at=? WHERE id=? AND lease_until<=? RETURNING *",
+        [token, Date.now() + 270000, Date.now(), id, Date.now()],
+      );
+      if (!claimed)
+        throw new HttpError(409, "Этап уже занят другим обработчиком.");
+      return claimed;
+    });
+  if (job.lease_token !== token) return generationJobView(db, userId, id);
+  return withOperation(
+    {
+      userId,
+      courseId: job.course_id || undefined,
+      budgetScope: job.id,
+      traceId: job.id,
+    },
+    async () => {
+      const start = Date.now();
+      let role: Role = "curriculum_intent";
+      try {
+        const context = await contextFor(db, job);
+        let output: Row, input: Row;
+        if (job.kind === "curriculum") {
+          const stage = curriculumStages[job.stage];
+          if (!stage) throw new HttpError(422, "Неизвестный этап программы.");
+          role = stage[0];
+          input = {
+            confirmedRequest: context.input,
+            intent: context.intent,
+            domain: context.domain,
+            blueprint: context.blueprint,
+            assessment: context.assessment,
+            expertIssues: context.expert,
+            criticIssues: context.critic,
+            structuralIssues:
+              context.intent && context.domain && context.blueprint
+                ? validateBlueprint(
+                    context.intent,
+                    context.domain,
+                    context.blueprint,
+                    context.assessment,
+                    context.input.brief,
+                  )
+                : null,
+            schema: z.toJSONSchema(stage[1]),
+            previousFailure: job.error_code || null,
+          };
+          const previousCandidate = await db.get(
+            "SELECT candidate,issues FROM generation_candidates WHERE job_id=? AND stage=? ORDER BY created_at DESC LIMIT 1",
+            [job.id, job.stage],
+          );
+          if (
+            previousCandidate &&
+            job.error_code === "schema_validation_failed"
+          )
+            input.repair = {
+              candidate: json(previousCandidate.candidate),
+              issues: json(previousCandidate.issues, []),
+              instruction:
+                "Repair the JSON schema issues; preserve the confirmed goal, correct IDs and facts. Return only the required schema.",
+            };
+          const skipRefine =
+              job.stage === 6 &&
+              context.critic &&
+              !reviewBlocking(context.critic),
+            skipAssessment =
+              job.stage === 7 &&
+              context.steps[6] &&
+              digest(context.steps[6]) === digest(context.steps[3]);
+          if (skipRefine) output = context.steps[3];
+          else if (skipAssessment) output = context.steps[4];
+          else if (job.stage === 4 || job.stage === 7) {
+            const baseOrdinal = 1000 + job.stage * 100,
+              allLessons = context.blueprint.modules.flatMap(
+                (m: Row) => m.lessons,
+              ),
+              chunkSize = 8,
+              total = Math.ceil(allLessons.length / chunkSize);
+            const saved = await db.all(
+              "SELECT ordinal,output FROM generation_steps WHERE job_id=? AND ordinal>=? AND ordinal<? ORDER BY ordinal",
+              [job.id, baseOrdinal, baseOrdinal + 100],
+            );
+            if (saved.length < total) {
+              const selected = allLessons.slice(
+                saved.length * chunkSize,
+                (saved.length + 1) * chunkSize,
+              );
+              const repair = input.repair;
+              input = {
+                repair,
+                intent: context.intent,
+                lessons: selected,
+                finalProject: context.blueprint.finalProject,
+                schema: z.toJSONSchema(assessmentDesignSchema),
+                instruction:
+                  "Return checks ONLY for these lesson IDs. Exactly ONE concise rubric criterion per lesson (under 60 characters), independentCheck under 90 characters. Keep final assessment global to the course outcomes.",
+              };
+              const chunk = assessmentDesignSchema.parse(
+                parseModelJSON(
+                  (
+                    await aiWithFallback(
+                      role,
+                      input,
+                      true,
+                      assessmentDesignSchema,
+                    )
+                  ).content,
+                ),
+              );
+              if (
+                chunk.lessons.length !== selected.length ||
+                new Set(chunk.lessons.map((l) => l.lessonId)).size !==
+                  selected.length ||
+                chunk.lessons.some(
+                  (l) => !selected.some((s: Row) => s.id === l.lessonId),
+                )
+              )
+                throw new HttpError(
+                  422,
+                  "Проверки не соответствуют текущей части программы.",
+                );
+              await db.tx(async (tx) => {
+                const current = await lockJob(tx, id, userId);
+                if (
+                  current?.lease_token !== token ||
+                  current.status !== "running"
+                )
+                  throw new HttpError(409, "Задание изменено.");
+                await tx.run(
+                  "INSERT INTO generation_steps(id,job_id,ordinal,role,input_hash,output,status,duration_ms,created_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(job_id,ordinal) DO NOTHING",
+                  [
+                    randomUUID(),
+                    id,
+                    baseOrdinal + saved.length,
+                    role,
+                    digest(input),
+                    JSON.stringify(chunk),
+                    "completed",
+                    Date.now() - start,
+                    Date.now(),
+                  ],
+                );
+                if (saved.length + 1 < total)
+                  await tx.run(
+                    "UPDATE generation_jobs SET status='pending',lease_token=NULL,lease_until=0,attempts=0,error_code=NULL,updated_at=? WHERE id=? AND lease_token=?",
+                    [Date.now(), id, token],
+                  );
+                await recordTrace(
+                  tx,
+                  "Curriculum Engine",
+                  "assessment_batch",
+                  "completed",
+                  { stage: job.stage, batch: saved.length + 1 },
+                  { lessons: selected.length, totalBatches: total },
+                  Date.now() - start,
+                );
+              });
+              saved.push({
+                ordinal: baseOrdinal + saved.length,
+                output: JSON.stringify(chunk),
+              });
+              if (saved.length < total)
+                return generationJobView(db, userId, id);
+            }
+            const parts = saved.map((s) => json(s.output));
+            output = assessmentDesignSchema.parse({
+              lessons: parts.flatMap((p) => p.lessons),
+              finalAssessment: parts[0].finalAssessment,
+            });
+          } else
+            output = stage[1].parse(
+              parseModelJSON(
+                (await aiWithFallback(role, input, true, stage[1])).content,
+              ),
+            );
+          if (job.stage === 2) {
+            const delta = output,
+              base = domainMapSchema.parse(context.domain);
+            const map = new Map(base.concepts.map((c) => [c.id, c]));
+            for (const key of delta.remove) map.delete(key);
+            for (const c of delta.corrections) {
+              if (!map.has(c.id))
+                throw new HttpError(
+                  422,
+                  "Исправление ссылается на отсутствующее понятие.",
+                );
+              map.set(c.id, c);
+            }
+            for (const c of delta.additions) {
+              if (map.has(c.id))
+                throw new HttpError(422, "Повтор понятия в дополнениях.");
+              map.set(c.id, c);
+            }
+            output = {
+              domain: domainMapSchema.parse({
+                ...base,
+                concepts: [...map.values()],
+              }),
+              review: delta.review,
+              changes: {
+                additions: delta.additions.length,
+                corrections: delta.corrections.length,
+                remove: delta.remove.length,
+              },
+            };
+          }
+          if (job.stage === 0) {
+            const intent = intentAnalysisSchema.parse(output),
+              goal = String(
+                context.input.goal || context.input.brief?.goal || "",
+              );
+            if (
+              /\d+\s*класс/i.test(goal) &&
+              intent.scopeType !== "full_subject"
+            )
+              throw new HttpError(
+                422,
+                "Школьный класс должен сохранять полный предметный охват.",
+              );
+          }
+          if (job.stage === 1 || job.stage === 2) {
+            const domain = domainMapSchema.parse(
+                job.stage === 2 ? output.domain : output,
+              ),
+              errors = graphErrors(domain.concepts);
+            if (errors.length)
+              throw new HttpError(
+                422,
+                "Некорректный граф предмета: " +
+                  errors.join(", ").slice(0, 200),
+              );
+          }
+          if (job.stage === 8) {
+            const blueprint = blueprintSchema.parse(context.blueprint),
+              domain = domainMapSchema.parse(context.domain),
+              assessment = assessmentDesignSchema.parse(context.assessment),
+              validation = validateBlueprint(
+                intentAnalysisSchema.parse(context.intent),
+                domain,
+                blueprint,
+                assessment,
+                context.input.brief,
+              );
+            if (!validation.passed)
+              throw new HttpError(
+                422,
+                "Структура программы не прошла проверку: " +
+                  validation.errors.slice(0, 8).join(", "),
+              );
+            if (reviewBlocking(output)) {
+              await db.tx(async (tx) => {
+                const current = await lockJob(tx, id, userId);
+                if (current?.lease_token !== token)
+                  throw new HttpError(409, "Задание изменено.");
+                const archived = await tx.all(
+                  "SELECT ordinal FROM generation_steps WHERE job_id=? AND ordinal>=900 AND ordinal<910",
+                  [id],
+                );
+                const previous = await tx.get(
+                  "SELECT * FROM generation_steps WHERE job_id=? AND ordinal=6",
+                  [id],
+                );
+                const used = archived.length + (previous ? 1 : 0);
+                await tx.run(
+                  "INSERT INTO generation_steps(id,job_id,ordinal,role,input_hash,output,status,duration_ms,created_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(job_id,ordinal) DO UPDATE SET output=excluded.output,status=excluded.status,created_at=excluded.created_at",
+                  [
+                    randomUUID(),
+                    id,
+                    950 + used,
+                    role,
+                    digest(input),
+                    JSON.stringify(output),
+                    "rejected",
+                    Date.now() - start,
+                    Date.now(),
+                  ],
+                );
+                if (used < 2) {
+                  if (previous)
+                    await tx.run(
+                      "INSERT INTO generation_steps(id,job_id,ordinal,role,input_hash,output,status,duration_ms,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                      [
+                        randomUUID(),
+                        id,
+                        900 + archived.length,
+                        previous.role,
+                        previous.input_hash,
+                        previous.output,
+                        "superseded",
+                        previous.duration_ms,
+                        Date.now(),
+                      ],
+                    );
+                  const oldAssessment = await tx.get(
+                    "SELECT * FROM generation_steps WHERE job_id=? AND ordinal=7",
+                    [id],
+                  );
+                  if (oldAssessment)
+                    await tx.run(
+                      "INSERT INTO generation_steps(id,job_id,ordinal,role,input_hash,output,status,duration_ms,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+                      [
+                        randomUUID(),
+                        id,
+                        920 + archived.length,
+                        oldAssessment.role,
+                        oldAssessment.input_hash,
+                        oldAssessment.output,
+                        "superseded",
+                        oldAssessment.duration_ms,
+                        Date.now(),
+                      ],
+                    );
+                  await tx.run(
+                    "DELETE FROM generation_steps WHERE job_id=? AND (ordinal IN (6,7,8) OR (ordinal>=1700 AND ordinal<1800))",
+                    [id],
+                  );
+                  await tx.run(
+                    "UPDATE generation_jobs SET stage=6,status='pending',lease_token=NULL,lease_until=0,attempts=0,error_code=?,updated_at=? WHERE id=?",
+                    [
+                      "Итоговая проверка нашла замечания. Выполняем дополнительное исправление программы.",
+                      Date.now(),
+                      id,
+                    ],
+                  );
+                } else
+                  await tx.run(
+                    "UPDATE generation_jobs SET status='failed',lease_token=NULL,lease_until=0,attempts=2,error_code=?,updated_at=? WHERE id=?",
+                    [
+                      "Остались существенные замечания после двух проходов исправления. Требуется предметная проверка.",
+                      Date.now(),
+                      id,
+                    ],
+                  );
+                await recordTrace(
+                  tx,
+                  "Verification Engine",
+                  "curriculum_review",
+                  "rejected",
+                  { refinementsUsed: used },
+                  { scheduledRefinement: used < 2, expertReviewRequired: true },
+                  Date.now() - start,
+                );
+              });
+              return generationJobView(db, userId, id);
+            }
+            output = { ...output, structuralValidation: validation };
+          }
+        } else {
+          const lesson = await accessibleLesson(db, job.lesson_id, userId),
+            plan = (await db.get(
+              "SELECT p.*,v.blueprint AS course_blueprint FROM lesson_plans p JOIN curriculum_versions v ON v.id=p.version_id WHERE p.lesson_id=?",
+              [lesson.id],
+            ))!;
+          if (!plan) throw new HttpError(404, "План урока не найден.");
+          const previous = context.steps[0];
+          role = job.stage === 0 ? "lesson_material" : "curriculum_verifier";
+          const schema =
+            job.stage === 0 ? lessonMaterialSchema : curriculumReviewSchema;
+          input = {
+            course: json(plan.course_blueprint).intent,
+            lessonPlan: json(plan.blueprint),
+            material: previous || null,
+            schema: z.toJSONSchema(schema),
+            constraints:
+              "Only prepare this lesson. Closed answers must be independently checkable. No personal data or invented sources.",
+          };
+          const failedCandidate = await db.get(
+            "SELECT candidate,issues FROM generation_candidates WHERE job_id=? AND stage=? ORDER BY created_at DESC LIMIT 1",
+            [job.id, job.stage],
+          );
+          if (failedCandidate && job.error_code === "schema_validation_failed")
+            input.repair = {
+              candidate: json(failedCandidate.candidate),
+              issues: json(failedCandidate.issues, []),
+              instruction:
+                "Repair schema issues and preserve facts. Return only required JSON.",
+            };
+          output = schema.parse(
+            parseModelJSON(
+              (await aiWithFallback(role, input, true, schema)).content,
+            ),
+          );
+          if (job.stage === 0) validateLessonMaterial(output);
+          else if (reviewBlocking(output))
+            throw new HttpError(
+              422,
+              "Проверка урока нашла существенные замечания. Материал не применён.",
+            );
+        }
+        await db.tx(async (tx) => {
+          const current = await lockJob(tx, id, userId);
+          if (current?.lease_token !== token || current.status !== "running")
+            throw new HttpError(409, "Сохранённый этап уже изменён.");
+          await tx.run(
+            "INSERT INTO generation_steps(id,job_id,ordinal,role,input_hash,output,status,duration_ms,created_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(job_id,ordinal) DO UPDATE SET output=excluded.output,status=excluded.status,duration_ms=excluded.duration_ms",
+            [
+              randomUUID(),
+              id,
+              job.stage,
+              role,
+              digest(input),
+              JSON.stringify(output),
+              "completed",
+              Date.now() - start,
+              Date.now(),
+            ],
+          );
+          const final = job.stage === (job.kind === "curriculum" ? 8 : 1);
+          let result: Row = {};
+          if (final && job.kind === "curriculum") {
+            const all = await contextFor(tx, job),
+              versionId = randomUUID();
+            const blueprint = {
+              intent: all.intent,
+              domain: all.domain,
+              plan: all.blueprint,
+              assessment: all.assessment,
+              confirmedRequest: all.input,
+            };
+            await tx.run(
+              "INSERT INTO curriculum_versions(id,user_id,job_id,version,blueprint,verification,status,created_at) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(job_id) DO NOTHING",
+              [
+                versionId,
+                userId,
+                id,
+                1,
+                JSON.stringify(blueprint),
+                JSON.stringify(output),
+                "review",
+                Date.now(),
+              ],
+            );
+            result = { versionId, blueprint, verification: output };
+          }
+          if (final && job.kind === "lesson") {
+            const material = validateLessonMaterial(
+              (await contextFor(tx, job)).steps[0],
+            );
+            await saveLessonMaterial(
+              tx,
+              userId,
+              job.lesson_id,
+              material,
+              output,
+            );
+            result = { lessonId: job.lesson_id, ready: true };
+          }
+          await tx.run(
+            "UPDATE generation_jobs SET stage=stage+1,status=?,output=?,lease_token=NULL,lease_until=0,attempts=0,error_code=NULL,updated_at=? WHERE id=?",
+            [
+              final
+                ? job.kind === "curriculum"
+                  ? "review"
+                  : "completed"
+                : "pending",
+              JSON.stringify(result),
+              Date.now(),
+              id,
+            ],
+          );
+          await recordTrace(
+            tx,
+            job.kind === "curriculum"
+              ? "Curriculum Engine"
+              : "Lesson Generator",
+            role,
+            "completed",
+            { stage: job.stage },
+            { stageSaved: true, final },
+            Date.now() - start,
+          );
+          if (final)
+            await recordTrace(
+              tx,
+              "Verification Engine",
+              job.kind,
+              "completed",
+              { stage: job.stage },
+              { structureChecked: true, expertReviewRequired: true },
+              Date.now() - start,
+            );
+        });
+      } catch (e) {
+        if (e instanceof AIContractError)
+          await db.run(
+            "INSERT INTO generation_candidates(id,job_id,stage,role,attempt,candidate,issues,created_at) VALUES(?,?,?,?,?,?,?,?)",
+            [
+              randomUUID(),
+              id,
+              job.stage,
+              role,
+              job.attempts,
+              JSON.stringify(e.candidate),
+              JSON.stringify(e.issues),
+              Date.now(),
+            ],
+          );
+        const capacity = e instanceof GatewayError && e.code === "capacity",
+          code =
+            e instanceof AIContractError
+              ? e.code
+              : e instanceof GatewayError
+                ? e.code
+                : e instanceof HttpError
+                  ? e.message.slice(0, 350)
+                  : e instanceof z.ZodError
+                    ? "schema_validation_failed"
+                    : "generation_failed";
+        await db.tx(async (tx) => {
+          await tx.run(
+            "UPDATE generation_jobs SET status=?,lease_token=NULL,lease_until=0,error_code=?,attempts=?,updated_at=? WHERE id=? AND lease_token=?",
+            [
+              capacity || job.attempts < 2 ? "pending" : "failed",
+              code,
+              capacity ? Math.max(0, job.attempts - 1) : job.attempts,
+              Date.now(),
+              id,
+              token,
+            ],
+          );
+          await recordTrace(
+            tx,
+            "Verification Engine",
+            role,
+            "failed",
+            { stage: job.stage },
+            { errorCode: capacity ? "capacity" : "stage_not_applied" },
+            Date.now() - start,
+          );
+        });
+      }
+      return generationJobView(db, userId, id);
+    },
+  );
+}
+async function saveLessonMaterial(
+  db: DB,
+  userId: string,
+  lessonId: string,
+  material: z.infer<typeof lessonMaterialSchema>,
+  review: Row,
+) {
+  const storedPlan = await db.get(
+    "SELECT blueprint FROM lesson_plans WHERE lesson_id=?",
+    [lessonId],
+  );
+  const difficulty = json(storedPlan?.blueprint).difficulty ?? 0.5;
+  const content = [
+    "## " + material.objective,
+    material.explanation,
+    ...material.examples.map(
+      (e) =>
+        "### " +
+        e.title +
+        "\n" +
+        e.problem +
+        "\n" +
+        e.steps.map((s, i) => i + 1 + ". " + s).join("\n"),
+    ),
+    "### Частые ошибки\n" +
+      material.misconceptions.map((m) => "- " + m).join("\n"),
+    "### Критерии освоения\n" +
+      material.criteria.map((c) => "- " + c).join("\n"),
+  ].join("\n\n");
+  await db.run("UPDATE lessons SET content=? WHERE id=?", [content, lessonId]);
+  for (const [i, ex] of material.practice.entries())
+    await db.run(
+      "INSERT INTO exercises(id,lesson_id,kind,prompt,options,answer,hint,explanation,rubric,difficulty) VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING",
+      [
+        lessonId + "-e" + i,
+        lessonId,
+        ex.kind,
+        ex.prompt,
+        JSON.stringify(ex.options),
+        JSON.stringify(ex.answer),
+        ex.hint,
+        ex.explanation,
+        JSON.stringify(ex.rubric),
+        difficulty,
+      ],
+    );
+  await db.run(
+    "UPDATE lesson_plans SET status='ready',verification=?,updated_at=? WHERE lesson_id=?",
+    [
+      JSON.stringify({
+        review,
+        factualStatus: "expert_review_required",
+        arithmeticChecks: material.practice.filter((p) => p.kind === "number")
+          .length,
+        sourceHash: digest(content),
+      }),
+      Date.now(),
+      lessonId,
+    ],
+  );
+}
+export async function publishCurriculum(db: DB, userId: string, jobId: string) {
+  return db.tx(async (tx) => {
+    const job = await lockJob(tx, jobId, userId);
+    if (!job) throw new HttpError(404, "Задание не найдено.");
+    if (job.course_id) return { courseId: job.course_id };
+    if (job.status !== "review")
+      throw new HttpError(409, "Сначала завершите проверку структуры.");
+    const version = (await tx.get(
+      "SELECT * FROM curriculum_versions WHERE job_id=? AND user_id=? AND status='review'",
+      [jobId, userId],
+    ))!;
+    if (!version) throw new HttpError(409, "Нет проверенной версии.");
+    const data = json(version.blueprint),
+      intent = intentAnalysisSchema.parse(data.intent),
+      domain = domainMapSchema.parse(data.domain),
+      plan = blueprintSchema.parse(data.plan),
+      assessment = assessmentDesignSchema.parse(data.assessment),
+      validation = validateBlueprint(intent, domain, plan, assessment);
+    if (!validation.passed)
+      throw new HttpError(422, "Структурная проверка не пройдена.");
+    const courseId = randomUUID();
+    await tx.run(
+      "INSERT INTO courses(id,user_id,title,description,category,color,icon,hours,level,goal,provider,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
+      [
+        courseId,
+        userId,
+        plan.title,
+        plan.description,
+        intent.domain,
+        "#e7f1e7",
+        "math",
+        Math.ceil(plan.estimatedHours),
+        intent.startLevel,
+        data.confirmedRequest.goal || intent.objective,
+        "curriculum-api",
+        Date.now(),
+      ],
+    );
+    let position = 0;
+    const lessonIds = new Map<string, string>(),
+      skillIds = new Map<string, string>();
+    for (const m of plan.modules)
+      for (const l of m.lessons) {
+        lessonIds.set(l.id, courseId + "-l" + position);
+        skillIds.set(l.id, courseId + "-s" + position++);
+      }
+    position = 0;
+    for (const [mi, courseModule] of plan.modules.entries()) {
+      const moduleId = courseId + "-m" + mi;
+      await tx.run(
+        "INSERT INTO course_modules(id,course_id,title,position) VALUES(?,?,?,?)",
+        [moduleId, courseId, courseModule.title, mi],
+      );
+      for (const lesson of courseModule.lessons) {
+        const lid = lessonIds.get(lesson.id)!,
+          sid = skillIds.get(lesson.id)!;
+        await tx.run(
+          "INSERT INTO skills(id,course_id,user_id,title,description,position,importance) VALUES(?,?,?,?,?,?,?)",
+          [
+            sid,
+            courseId,
+            null,
+            lesson.title,
+            lesson.objective,
+            position,
+            lesson.kind === "checkpoint" ? 2 : 1,
+          ],
+        );
+        await tx.run(
+          "INSERT INTO lessons(id,course_id,module_id,skill_id,title,content,minutes,position) VALUES(?,?,?,?,?,?,?,?)",
+          [
+            lid,
+            courseId,
+            moduleId,
+            sid,
+            lesson.title,
+            "",
+            lesson.minutes,
+            position++,
+          ],
+        );
+        await tx.run(
+          "INSERT INTO lesson_plans(lesson_id,version_id,blueprint,status,updated_at) VALUES(?,?,?,?,?)",
+          [
+            lid,
+            version.id,
+            JSON.stringify({
+              ...lesson,
+              assessment: assessment.lessons.find(
+                (a) => a.lessonId === lesson.id,
+              ),
+            }),
+            "pending",
+            Date.now(),
+          ],
+        );
+      }
+    }
+    for (const courseModule of plan.modules)
+      for (const lesson of courseModule.lessons)
+        for (const dependency of lesson.prerequisites)
+          await tx.run(
+            "INSERT INTO skill_dependencies(skill_id,prerequisite_id) VALUES(?,?)",
+            [skillIds.get(lesson.id), skillIds.get(dependency)],
+          );
+    await tx.run("INSERT INTO tests(id,course_id,title) VALUES(?,?,?)", [
+      courseId + "-test",
+      courseId,
+      "Итоговая проверка курса",
+    ]);
+    await enroll(tx, userId, courseId);
+    await tx.run(
+      "UPDATE curriculum_versions SET course_id=?,status='published' WHERE id=?",
+      [courseId, version.id],
+    );
+    await tx.run(
+      "UPDATE generation_jobs SET course_id=?,status='completed',output=?,updated_at=? WHERE id=?",
+      [
+        courseId,
+        JSON.stringify({ courseId, versionId: version.id }),
+        Date.now(),
+        jobId,
+      ],
+    );
+    if (data.confirmedRequest.intakeId)
+      await tx.run(
+        "UPDATE course_intakes SET state='complete',course_id=? WHERE id=? AND user_id=?",
+        [courseId, data.confirmedRequest.intakeId, userId],
+      );
+    await recordTrace(
+      tx,
+      "Curriculum Engine",
+      "publish",
+      "completed",
+      { lessons: position },
+      { coursePublished: true, expertReviewed: false },
+    );
+    return { courseId };
+  });
+}
+export async function cancelGenerationJob(db: DB, userId: string, id: string) {
+  const owned = await db.get(
+    "SELECT input FROM generation_jobs WHERE id=? AND user_id=?",
+    [id, userId],
+  );
+  if (!owned) throw new HttpError(404, "Задание не найдено.");
+  const intakeId = json(owned.input).intakeId;
+  if (intakeId)
+    await db.run(
+      "UPDATE course_intakes SET state='ready' WHERE id=? AND user_id=? AND state LIKE 'generating:%'",
+      [intakeId, userId],
+    );
+  await db.run(
+    "UPDATE generation_jobs SET status='cancelled',lease_token=NULL,lease_until=0,updated_at=? WHERE id=? AND user_id=? AND status!='completed'",
+    [Date.now(), id, userId],
+  );
+  return generationJobView(db, userId, id);
+}

@@ -1,0 +1,389 @@
+.matching-bank {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  grid-column: 1/-1;
+}
+.matching-bank > span {
+  cursor: grab;
+  padding: 9px 12px;
+  background: var(--mint);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  font-size: 14px;
+}
+.matching-help {
+  grid-column: 1/-1;
+  font-size: 14px;
+  color: var(--muted);
+}
+.didapt-optin {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--soft);
+  margin: 20px 0;
+  font-size: 14px;
+  line-height: 1.6;
+}
+.didapt-optin svg {
+  flex-shrink: 0;
+  margin-top: 3px;
+}
+.didapt-optin a {
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+.didapt-panel {
+  border: 1px solid #a8c4ab;
+  border-radius: 18px;
+  padding: 24px;
+  background: var(--mint);
+  margin: 22px 0;
+  scroll-margin-top: 100px;
+}
+.didapt-panel-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+}
+.didapt-panel-head svg {
+  flex-shrink: 0;
+  margin-top: 4px;
+}
+.didapt-panel-head small {
+  font-size: 12px;
+  color: var(--muted);
+}
+.didapt-panel-head h2 {
+  font-size: 24px;
+  margin: 5px 0 14px;
+}
+.didapt-reason {
+  font-size: 16px;
+  line-height: 1.65;
+}
+.didapt-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin: 18px 0;
+}
+.didapt-actions select {
+  flex: 1;
+  min-width: 130px;
+  max-width: 100%;
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 14px;
+}
+.didapt-panel button {
+  font-size: 14px;
+  min-height: 42px;
+}
+.didapt-panel > .rich-text {
+  font-size: 16px;
+}
+.didapt-provenance {
+  font-size: 13px;
+  color: var(--muted);
+  margin: 14px 0;
+}
+.didapt-panel details {
+  margin: 14px 0;
+}
+.didapt-panel summary {
+  cursor: pointer;
+  font-size: 14px;
+}
+.didapt-panel details p {
+  font-size: 14px;
+  line-height: 1.6;
+}
+.didapt-steps details {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 15px;
+}
+.didapt-steps .rich-text {
+  font-size: 16px;
+}
+.didapt-checked {
+  margin-top: 25px;
+}
+.didapt-checked > h3 {
+  font-size: 19px;
+}
+.didapt-checked > p {
+  font-size: 14px;
+  color: var(--muted);
+  margin-top: 10px;
+}
+.didapt-measured {
+  background: var(--surface);
+  padding: 15px;
+  border-radius: 9px;
+  font-size: 14px;
+}
+.balance-game {
+  background: var(--surface);
+  border-radius: 14px;
+  padding: 22px;
+  margin: 20px 0;
+}
+.balance-game h3 {
+  font-size: 20px;
+}
+.balance-panels {
+  display: grid;
+  grid-template-columns: 1fr auto 1fr;
+  gap: 12px;
+  align-items: center;
+  margin: 22px 0;
+}
+.balance-panels > div {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  text-align: center;
+  padding: 20px 8px;
+  background: var(--soft);
+  border-bottom: 4px solid #94b488;
+  border-radius: 10px;
+}
+.balance-panels strong {
+  font:
+    28px Georgia,
+    serif;
+}
+.balance-panels small {
+  font-size: 12px;
+  color: var(--muted);
+}
+.balance-game label {
+  display: block;
+  font-size: 14px;
+  margin-bottom: 12px;
+}
+.balance-game input {
+  width: 100%;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 9px;
+  padding: 12px;
+  margin-top: 10px;
+  color: var(--text);
+}
+.balance-game p {
+  font-size: 14px;
+  margin: 12px 0;
+}
+.didapt-diagram,
+.didapt-flashcard {
+  background: var(--surface);
+  padding: 20px;
+  border-radius: 12px;
+  margin: 20px 0;
+}
+.didapt-flashcard h3 {
+  margin: 12px 0;
+}
+.diagram-explanation {
+  border-left: 3px solid #87a273;
+  padding: 14px;
+  margin-top: 14px;
+}
+.didapt-diagram [aria-pressed="true"] {
+  background: var(--mint);
+}
+.didapt-progress {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 18px;
+  padding: 28px;
+  margin-bottom: 32px;
+}
+.didapt-progress > .section-heading {
+  margin-top: 0;
+}
+.didapt-progress h2 {
+  font-size: 28px;
+}
+.didapt-progress > p {
+  font-size: 16px;
+  line-height: 1.65;
+  color: var(--muted);
+  margin-bottom: 20px;
+}
+.didapt-progress > h3 {
+  font-size: 21px;
+  margin: 28px 0 17px;
+}
+.didapt-progress details {
+  padding: 18px;
+  background: var(--soft);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  margin: 16px 0;
+}
+.didapt-progress details p {
+  font-size: 14px;
+  line-height: 1.65;
+  margin: 12px 0;
+}
+.didapt-progress summary {
+  font-size: 16px;
+  cursor: pointer;
+  font-weight: 600;
+}
+.didapt-progress label {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  font-size: 14px;
+  line-height: 1.6;
+  margin: 16px 0;
+}
+.didapt-progress input[type="checkbox"] {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  margin-top: 3px;
+  accent-color: var(--forest);
+}
+.didapt-progress select {
+  font-size: 14px;
+  max-width: 100%;
+  padding: 10px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+}
+.didapt-progress button {
+  font-size: 14px;
+}
+.didapt-skill-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 15px;
+  margin: 24px 0;
+}
+.didapt-skill-grid article {
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  padding: 20px;
+}
+.didapt-skill-grid h3 {
+  font-size: 19px;
+  line-height: 1.4;
+  margin-bottom: 14px;
+}
+.didapt-score {
+  font-size: 28px;
+}
+.didapt-score small {
+  font-size: 13px;
+  color: var(--muted);
+}
+.didapt-skill-grid progress {
+  width: 100%;
+  height: 8px;
+  accent-color: #799958;
+}
+.didapt-skill-grid p {
+  font-size: 14px;
+  line-height: 1.6;
+  margin-top: 10px;
+}
+.didapt-history {
+  display: grid;
+  gap: 12px;
+}
+.didapt-history article {
+  padding: 18px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  font-size: 14px;
+}
+.didapt-history p {
+  margin-top: 9px;
+  line-height: 1.6;
+}
+.didapt-history small {
+  display: block;
+  color: var(--muted);
+  margin-top: 10px;
+  font-size: 13px;
+}
+.didapt-event-log {
+  max-height: 270px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  margin-top: 20px;
+}
+.didapt-event-log p {
+  font-size: 13px !important;
+}
+.didapt-message {
+  border-left: 3px solid #8ba66f;
+  padding: 14px;
+  background: var(--mint);
+  border-radius: 9px;
+  overflow-wrap: anywhere;
+}
+.didapt-empty {
+  padding: 18px;
+  background: var(--soft);
+  border-radius: 10px;
+}
+@media (max-width: 760px) {
+  .didapt-panel,
+  .didapt-progress {
+    padding: 17px;
+    border-radius: 13px;
+  }
+  .didapt-panel-head h2 {
+    font-size: 22px;
+  }
+  .balance-game {
+    padding: 16px;
+  }
+  .balance-panels strong {
+    font-size: 24px;
+  }
+  .balance-panels {
+    gap: 7px;
+  }
+  .didapt-actions button {
+    width: 100%;
+    justify-content: center;
+  }
+  .didapt-skill-grid {
+    grid-template-columns: 1fr;
+  }
+  .didapt-progress > .section-heading {
+    flex-wrap: wrap;
+    gap: 12px;
+  }
+  .didapt-progress h2 {
+    font-size: 24px;
+  }
+  .didapt-progress label {
+    flex-wrap: wrap;
+  }
+  .didapt-progress label:has(input) {
+    flex-wrap: nowrap;
+  }
+  .didapt-progress .section-heading button {
+    max-width: 100%;
+  }
+}

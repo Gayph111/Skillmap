@@ -1,0 +1,12 @@
+.env*
+.git
+.next
+.task-work
+.vercel
+node_modules
+data
+*.db
+*.db-wal
+*.db-shm
+*.log
+*.zip

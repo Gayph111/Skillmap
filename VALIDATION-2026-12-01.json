@@ -1,0 +1,61 @@
+{
+  "date": "2026-12-01",
+  "provider": "codex",
+  "assistantPlanner": {
+    "provider": "didapt-tools",
+    "actions": [
+      {
+        "tool": "update_theme",
+        "status": "applied"
+      }
+    ]
+  },
+  "artifact": {
+    "id": "127547d8-a676-46e1-82b3-6bc1d97f0c33",
+    "title": "Два хода до равновесия",
+    "status": "active",
+    "version": 1,
+    "validation": {
+      "syntax": "bounded",
+      "reference": "checked",
+      "isolation": "opaque-iframe-csp",
+      "provider": "codex",
+      "sourceIds": [
+        "lesson:algebra-l3"
+      ]
+    },
+    "milliseconds": 87193,
+    "htmlBytes": 2820,
+    "verifiedAnswer": 1
+  },
+  "independentControl": {
+    "question": "Решите самостоятельно: 2x + 4 = 16. Введите x.",
+    "score": 1,
+    "independent": true
+  },
+  "profile": {
+    "observations": 2,
+    "bkt": {
+      "posterior": 0.6363636363636365,
+      "probability": 0.68,
+      "observations": 2,
+      "parameters": {
+        "initial": 0.1,
+        "transition": 0.12,
+        "guess": 0.2,
+        "slip": 0.1
+      }
+    },
+    "eventCount": 4
+  },
+  "milliseconds": 94758,
+  "browser": {
+    "opaqueIframeOpened": true,
+    "predictionEnteredWithKeyboard": true,
+    "computedResult": 4,
+    "serverSaveAcknowledged": true,
+    "componentClosed": true,
+    "consoleErrors": 0,
+    "profileLinkViaUI": true
+  }
+}

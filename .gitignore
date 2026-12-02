@@ -1,0 +1,17 @@
+node_modules/
+.next/
+.env*
+!.env.example
+data/
+*.tsbuildinfo
+.sites-runtime/
+test-results/
+
+*.db
+*.db-wal
+*.db-shm
+*.log
+.vercel/
+.vercel
+
+.task-work/

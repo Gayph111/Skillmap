@@ -1,0 +1,259 @@
+"use client";
+import { useState, useEffect, useRef } from "react";
+import { Sparkles, Send, MessageCircle, Plus } from "lucide-react";
+import { api, RichText } from "./ui";
+import type { Row } from "@/lib/types";
+import { notifyPersonalChange } from "./personal-runtime";
+export function Tutor({
+  courseId,
+  lessonId,
+  full = false,
+  hideLegacy = false,
+  externalPrompt,
+  onConsumed,
+  onPractice,
+}: {
+  courseId?: string;
+  lessonId?: string;
+  full?: boolean;
+  hideLegacy?: boolean;
+  externalPrompt?: string;
+  onConsumed?: () => void;
+  onPractice?: () => void;
+}) {
+  const [messages, setMessages] = useState<Row[]>([]),
+    [text, setText] = useState(""),
+    [busy, setBusy] = useState(false),
+    [error, setError] = useState("");
+  const end = useRef<HTMLDivElement>(null);
+  const requestId = useRef<string | null>(null);
+  const requestMessage = useRef("");
+  const [showLegacy, setShowLegacy] = useState(false);
+  const shown = messages.filter((m) => !hideLegacy || showLegacy || !m.legacy);
+  useEffect(() => {
+    api(
+      "assistant" + (courseId ? "?course=" + encodeURIComponent(courseId) : ""),
+    )
+      .then(setMessages)
+      .catch((e) => setError(e.message));
+  }, [courseId]);
+  useEffect(() => {
+    if (externalPrompt) {
+      setText(externalPrompt);
+      onConsumed?.();
+    }
+  }, [externalPrompt]);
+  useEffect(() => {
+    end.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+  }, [messages, busy]);
+  async function send(message = text) {
+    if (!message.trim() || busy) return;
+    setBusy(true);
+    setError("");
+    setText("");
+    const temporary = {
+      id: crypto.randomUUID(),
+      role: "user",
+      content: message,
+    };
+    setMessages((m) => [...m, temporary]);
+    try {
+      if (requestMessage.current !== message) {
+        requestId.current = null;
+        requestMessage.current = message;
+      }
+      requestId.current ||= crypto.randomUUID();
+      const reply = await api("assistant", {
+        courseId,
+        lessonId,
+        message,
+        requestId: requestId.current,
+      });
+      setMessages((m) => [...m, reply]);
+      requestId.current = null;
+      if (reply.actions?.some((a: Row) => a.status === "applied"))
+        notifyPersonalChange();
+      if (reply.actions?.some((a: Row) => a.artifact))
+        window.dispatchEvent(new Event("skillmap-artifacts-updated"));
+      const created = reply.actions?.find((a: Row) => a.adaptation);
+      if (created) {
+        window.dispatchEvent(
+          new CustomEvent("skillmap-didapt", { detail: created.adaptation }),
+        );
+      }
+    } catch (e) {
+      setError((e as Error).message);
+      setText(message);
+      setMessages((m) => m.filter((x) => x.id !== temporary.id));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <aside className={"tutor-panel " + (full ? "full" : "")}>
+      <div className="tutor-heading">
+        <span className="tutor-avatar">
+          <Sparkles size={18} />
+        </span>
+        <div>
+          <h3>Ваш наставник</h3>
+          <small>Объясню тему и выполню действия на сайте</small>
+        </div>
+        <span className="pill">DidApt</span>
+      </div>
+      <div className="chat-body">
+        {hideLegacy && messages.some((m) => m.legacy) && (
+          <button
+            className="button quiet"
+            onClick={() => setShowLegacy(!showLegacy)}
+          >
+            {showLegacy
+              ? "Скрыть прежнюю переписку"
+              : "Открыть переписку предыдущей версии наставника"}
+          </button>
+        )}
+        {!shown.length && (
+          <div className="tutor-welcome">
+            <MessageCircle size={26} />
+            <h3>Что разберём или изменим?</h3>
+            <p>
+              Спросите об уроке, попросите пример или расскажите, что не
+              получается.
+            </p>
+            <div className="tutor-prompts">
+              {[
+                "Объясни простыми словами",
+                "Приведи понятный пример",
+                "Не получается. Помоги разобраться",
+                "Сделай тёмную тему и увеличь текст",
+                "Что умеет DidApt?",
+              ].map((p) => (
+                <button key={p} onClick={() => send(p)}>
+                  {p}
+                </button>
+              ))}
+              {onPractice && (
+                <button onClick={onPractice}>Дай задание по теме</button>
+              )}
+            </div>
+          </div>
+        )}
+        {shown.map((m) => (
+          <div key={m.id} className={"chat-message " + m.role}>
+            <span className="message-label">
+              {m.role === "user"
+                ? "Вы"
+                : m.legacy
+                  ? "Наставник · сохранённый разбор до обновления"
+                  : "Наставник SkillMap"}
+            </span>
+            <RichText>{m.content}</RichText>
+            {m.actions?.map((a: Row, i: number) => (
+              <div className="assistant-action" key={i}>
+                <span>
+                  {a.status === "failed"
+                    ? "Не выполнено"
+                    : a.status === "preview"
+                      ? "Готово к просмотру"
+                      : a.status === "staged"
+                        ? "Требуется следующий шаг"
+                        : "Результат сохранён"}
+                </span>
+                {a.url && (
+                  <a className="button quiet" href={a.url}>
+                    Открыть результат
+                  </a>
+                )}
+                {a.status === "preview" && a.ui && (
+                  <button
+                    className="button forest"
+                    disabled={busy}
+                    onClick={async () => {
+                      setBusy(true);
+                      setError("");
+                      try {
+                        await api("personal-ui", {
+                          action: "apply-preview",
+                          versionId: a.ui.versionId,
+                          revision: a.ui.revision,
+                        });
+                        notifyPersonalChange();
+                        setMessages((list) =>
+                          list.map((item) =>
+                            item.id === m.id
+                              ? {
+                                  ...item,
+                                  actions: item.actions.map(
+                                    (v: Row, j: number) =>
+                                      j === i ? { ...v, status: "applied" } : v,
+                                  ),
+                                }
+                              : item,
+                          ),
+                        );
+                      } catch (e) {
+                        setError((e as Error).message);
+                      } finally {
+                        setBusy(false);
+                      }
+                    }}
+                  >
+                    Применить после просмотра
+                  </button>
+                )}
+                {a.status === "preview" && (
+                  <a href="/didapt-control">Посмотреть в центре DidApt</a>
+                )}
+              </div>
+            ))}
+          </div>
+        ))}
+        {busy && (
+          <div className="thinking">
+            <span />
+            <span />
+            <span /> Готовим объяснение…
+          </div>
+        )}
+        <div ref={end} />
+      </div>
+      {error && (
+        <p className="error" role="alert">
+          {error}
+        </p>
+      )}
+      <form
+        className="chat-compose"
+        onSubmit={(e) => {
+          e.preventDefault();
+          send();
+        }}
+      >
+        <textarea
+          value={text}
+          onChange={(e) => setText(e.target.value)}
+          aria-label="Сообщение наставнику"
+          placeholder="Вопрос об уроке или просьба изменить интерфейс…"
+          rows={2}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && !e.shiftKey) {
+              e.preventDefault();
+              send();
+            }
+          }}
+        />
+        <button
+          type="submit"
+          className="icon-button"
+          aria-label="Отправить"
+          disabled={busy || !text.trim()}
+        >
+          <Send size={17} />
+        </button>
+      </form>
+      <div className="tutor-foot">
+        Наставник помнит переписку по этому курсу.
+      </div>
+    </aside>
+  );
+}

@@ -1,0 +1,256 @@
+/* Legible type at the narrow in-app viewport and at enlarged browser text sizes. */
+.sidebar nav a {
+  font-size: 14px;
+}
+.sidebar-search {
+  font-size: 12px;
+}
+.sidebar-search kbd {
+  font-size: 12px;
+}
+.nav-label {
+  font-size: 12px;
+}
+.sidebar-user strong {
+  font-size: 14px;
+}
+.sidebar-user small,
+.didapt-sidebar p,
+.didapt-sidebar a,
+.lab-link {
+  font-size: 12px;
+}
+.didapt-sidebar strong {
+  font-size: 14px;
+}
+.breadcrumb,
+.streak-chip,
+.provider-badge {
+  font-size: 12px;
+}
+.page-heading .eyebrow {
+  font-size: 12px;
+}
+.page-heading p {
+  font-size: 16px;
+}
+.path-card-heading .eyebrow,
+.path-progress,
+.map-toolbar,
+.skill-map > .map-footer {
+  font-size: 12px;
+}
+.node-title {
+  font-size: 19px;
+}
+.node-status {
+  font-size: 14px;
+}
+.node-next {
+  font-size: 12px;
+  letter-spacing: 1.5px;
+}
+.continue-card small {
+  font-size: 12px;
+  letter-spacing: 1px;
+}
+.continue-card h3 {
+  font-size: 17px;
+}
+.continue-card span,
+.continue-card > .button {
+  font-size: 12px;
+}
+.today-card h3 {
+  font-size: 17px;
+}
+.today-card > p,
+.time-budget > span,
+.today-items small {
+  font-size: 12px;
+}
+.today-items strong {
+  font-size: 14px;
+}
+.today-card > .button {
+  font-size: 13px;
+}
+.insight-card .didapt-label,
+.insight-bottom {
+  font-size: 12px;
+}
+.insight-card p {
+  font-size: 14px;
+}
+.stats-row small,
+.stats-row em {
+  font-size: 12px;
+}
+.section-heading p,
+.subtle-link {
+  font-size: 14px;
+}
+.course-card-body > p {
+  font-size: 14px;
+}
+.course-card-meta,
+.course-art > .pill {
+  font-size: 12px;
+}
+.lesson-outline > a {
+  font-size: 14px;
+}
+.lesson-outline small {
+  font-size: 12px;
+}
+.lesson-kicker,
+.lesson-kicker .eyebrow,
+.practice-card > .section-label > .eyebrow,
+.completion-note,
+.demo-trigger {
+  font-size: 12px;
+}
+.tutor-heading h3 {
+  font-size: 15px;
+}
+.tutor-heading small,
+.tutor-heading > .pill,
+.tutor-foot,
+.tutor-prompts button,
+.chat-compose textarea {
+  font-size: 12px;
+}
+.chat-message .rich-text {
+  font-size: 14px;
+}
+.message-label {
+  font-size: 12px;
+}
+.tutor-welcome p {
+  font-size: 14px;
+}
+.sandbox-foot {
+  font-size: 12px;
+}
+.daily-task .eyebrow,
+.daily-task p,
+.daily-task > span:not(.task-icon) {
+  font-size: 12px;
+}
+.meter-label,
+.skill-mastery small,
+.outcome-row small {
+  font-size: 12px;
+}
+.history-body .section-label small,
+.version-controls > small {
+  font-size: 12px;
+}
+.wizard-steps > span {
+  font-size: 12px;
+}
+.full .tutor-heading > .pill {
+  font-size: 12px;
+}
+@media (max-width: 1250px) {
+  .path-card-heading > .subtle-link {
+    font-size: 12px;
+  }
+  .stats-row small {
+    font-size: 12px;
+  }
+  .continue-card h3 {
+    font-size: 16px;
+  }
+  .compact .map-viewport {
+    height: 340px;
+  }
+  .continue-card {
+    flex-wrap: wrap;
+  }
+  .continue-card > .button {
+    margin-left: auto;
+    font-size: 12px;
+  }
+}
+@media (min-width: 551px) and (max-width: 1000px) {
+  .sidebar nav a {
+    font-size: 0;
+  }
+  .map-svg {
+    min-width: 800px;
+    width: 800px;
+    height: 350px;
+  }
+  .map-viewport,
+  .compact .map-viewport {
+    height: 350px;
+    overflow: auto;
+  }
+  .skill-map > .map-footer .map-note {
+    display: none;
+  }
+}
+@media (max-width: 550px) {
+  .map-svg {
+    min-width: 880px;
+    width: 880px;
+    height: 350px;
+  }
+  .map-viewport,
+  .compact .map-viewport {
+    height: 350px;
+    overflow: auto;
+  }
+  .wizard-steps > span {
+    font-size: 11px;
+  }
+  .wizard-steps {
+    flex-wrap: wrap;
+  }
+  .sidebar.open nav a {
+    font-size: 14px;
+  }
+  .breadcrumb {
+    font-size: 12px;
+  }
+  .heading-actions .button {
+    font-size: 12px;
+  }
+  .page-heading > .button {
+    font-size: 14px;
+  }
+  .map-footer {
+    font-size: 12px;
+  }
+  .map-toolbar {
+    font-size: 12px;
+  }
+  .skill-map > .map-footer {
+    font-size: 12px;
+  }
+  .lesson-bottom > .button {
+    font-size: 12px;
+  }
+  .selection-tools button {
+    font-size: 12px;
+  }
+  .daily-task > div {
+    min-width: 150px;
+  }
+  .continue-card > .button {
+    font-size: 14px;
+  }
+  .stats-row em {
+    display: none;
+  }
+  .history-body .section-label {
+    flex-wrap: wrap;
+  }
+  .decision-stats small {
+    font-size: 12px;
+  }
+  .topbar-actions > .avatar {
+    display: none;
+  }
+}

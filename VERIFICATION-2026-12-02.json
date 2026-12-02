@@ -1,0 +1,96 @@
+{
+  "date": "2026-12-02",
+  "timezone": "Asia/Yakutsk",
+  "generatedAtUTC": "2026-12-02T04:00:26.870035+00:00",
+  "build": "passed",
+  "typecheck": "passed",
+  "lint": {
+    "errors": 0,
+    "warnings": 21
+  },
+  "tests": {
+    "tests": 66,
+    "pass": 65,
+    "fail": 0,
+    "skipped": 1
+  },
+  "didaptHttpE2E": {
+    "tests": 1,
+    "pass": 1,
+    "fail": 0,
+    "skipped": 0
+  },
+  "dependencyAudit": {
+    "info": 0,
+    "low": 0,
+    "moderate": 0,
+    "high": 0,
+    "critical": 0,
+    "total": 0
+  },
+  "liveAI": {
+    "provider": "codex.sale",
+    "protocol": "Responses via official OpenAI SDK",
+    "models": [
+      "gpt-6.1-sol"
+    ],
+    "courses": [
+      {
+        "title": "Основы разработки сценариев для видеоигр",
+        "lessons": 6,
+        "firstLesson": "Интерактивная история и роль игрока",
+        "firstLessonReady": true,
+        "verification": "expert_review_required",
+        "arithmeticChecks": 0
+      },
+      {
+        "title": "Физика, 9 класс: полный курс с практикой",
+        "lessons": 41,
+        "firstLesson": "Адресное повторение математических инструментов",
+        "firstLessonReady": true,
+        "verification": "expert_review_required",
+        "arithmeticChecks": 2
+      }
+    ],
+    "knownInputTokens": 271837,
+    "knownOutputTokens": 69311,
+    "requestsWithoutUsage": 6,
+    "note": "Isolated QA; timeouts and rejected reviews retained. QA budget increased after early interrupted requests. Unknown usage is not reported as actual tokens."
+  },
+  "linkedDidaptTraceModules": [
+    "Event Collector",
+    "Neural Profile",
+    "Knowledge Graph",
+    "Strategy Engine",
+    "AI Generator",
+    "Verification Engine",
+    "Personal Code Layer"
+  ],
+  "postgres": {
+    "sqlEngine": "PGlite PostgreSQL engine: migrations, transactions, protocol, locks and grading passed",
+    "externalNetworkPool": "not configured or verified",
+    "dockerRequired": false
+  },
+  "browser": {
+    "workingProfilePreserved": true,
+    "xpBefore": 50,
+    "xpAfter": 50,
+    "knowledgeGraph": "inspected",
+    "researchAccessGuard": "inspected",
+    "researchDraftCreation": "passed in isolated QA database",
+    "pngButton": "tested in QA interface"
+  },
+  "productionExperiments": 0,
+  "deployment": {
+    "githubWorkflow": "prepared, not run in owner account",
+    "vercel": "not published",
+    "remainingConfiguration": "External PostgreSQL DATABASE_URL required"
+  },
+  "limits": [
+    "Factual lesson review by a qualified teacher required before a human study.",
+    "BKT and success heuristic not calibrated on study participants.",
+    "Generated free code remains limited to bounded arithmetic mechanics.",
+    "Closed-browser background processing requires a separately connected worker.",
+    "No automatic scheduled purge of study data; organizer must enforce declared retention."
+  ]
+}
