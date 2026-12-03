@@ -28,6 +28,7 @@ import {
   createGenerationJob,
   generationJobView,
   advanceGenerationJob,
+  retryGenerationJob,
   publishCurriculum,
   cancelGenerationJob,
 } from "@/lib/generation-jobs";
@@ -778,20 +779,7 @@ async function postRoute(request: Request, context: Context) {
         return respond(await publishCurriculum(db, user.id, id));
       if (a.action === "cancel")
         return respond(await cancelGenerationJob(db, user.id, id));
-      const retrying = await generationJobView(db, user.id, id);
-      if (
-        retrying.kind === "curriculum" &&
-        (await db.get(
-          "SELECT id FROM generation_jobs WHERE user_id=? AND kind='curriculum' AND id<>? AND status IN ('pending','running','review')",
-          [user.id, id],
-        ))
-      )
-        throw new HttpError(409, "Сначала завершите другое создание курса.");
-      await db.run(
-        "UPDATE generation_jobs SET status='pending',attempts=0,error_code=NULL,lease_until=0,updated_at=? WHERE id=? AND user_id=? AND status='failed'",
-        [Date.now(), id, user.id],
-      );
-      return respond(await generationJobView(db, user.id, id));
+      return respond(await retryGenerationJob(db, user.id, id));
     }
     if (p[0] === "learning-consistency") {
       const a = z

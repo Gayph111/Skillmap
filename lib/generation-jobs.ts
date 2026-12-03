@@ -36,6 +36,18 @@ import {
 import type { CourseConcept, ConsistencyBundle } from "./lce-contracts";
 const digest = (value: unknown) =>
   createHash("sha256").update(JSON.stringify(value)).digest("hex");
+const finalReviewFailure =
+  "Остались существенные замечания после двух проходов исправления. Требуется предметная проверка.";
+const invalidCurriculumStructure = "Структура программы не прошла проверку: ";
+function canRetryCurriculumRefinement(job: Row) {
+  return (
+    job.kind === "curriculum" &&
+    job.status === "failed" &&
+    job.stage === 8 &&
+    (job.error_code === finalReviewFailure ||
+      job.error_code?.startsWith(invalidCurriculumStructure) === true)
+  );
+}
 async function lockJob(db: DB, id: string, userId: string) {
   return db.get(
     "SELECT * FROM generation_jobs WHERE id=? AND user_id=?" +
@@ -106,6 +118,7 @@ export async function generationJobView(db: DB, userId: string, id: string) {
   );
   return {
     validationIssues: diagnostic ? json(diagnostic.issues, []) : [],
+    retryRefinement: canRetryCurriculumRefinement(job),
     id: job.id,
     kind: job.kind,
     status: job.status,
@@ -120,13 +133,51 @@ export async function generationJobView(db: DB, userId: string, id: string) {
     updatedAt: job.updated_at,
   };
 }
+async function clearRefinementParts(db: DB, id: string) {
+  await db.run(
+    "DELETE FROM generation_steps WHERE job_id=? AND (ordinal=8 OR (ordinal>=1700 AND ordinal<1800) OR (ordinal>=2200 AND ordinal<2400))",
+    [id],
+  );
+}
+export async function retryGenerationJob(db: DB, userId: string, id: string) {
+  return db.tx(async (tx) => {
+    if (process.env.DATABASE_URL?.startsWith("postgres"))
+      await tx.get("SELECT pg_advisory_xact_lock(hashtext(?))", [userId]);
+    const job = await lockJob(tx, id, userId);
+    if (!job) throw new HttpError(404, "Задание генерации не найдено.");
+    if (job.status === "failed") {
+      if (
+        job.kind === "curriculum" &&
+        (await tx.get(
+          "SELECT id FROM generation_jobs WHERE user_id=? AND kind='curriculum' AND id<>? AND status IN ('pending','running','review')",
+          [userId, id],
+        ))
+      )
+        throw new HttpError(409, "Сначала завершите другое создание курса.");
+      const refine = canRetryCurriculumRefinement(job);
+      if (refine) await clearRefinementParts(tx, id);
+      await tx.run(
+        "UPDATE generation_jobs SET stage=?,status='pending',attempts=0,error_code=NULL,lease_token=NULL,lease_until=0,updated_at=? WHERE id=? AND user_id=?",
+        [refine ? 6 : job.stage, Date.now(), id, userId],
+      );
+    }
+    return generationJobView(tx, userId, id);
+  });
+}
 async function contextFor(db: DB, job: Row) {
   const steps = await db.all(
       "SELECT ordinal,output,created_at FROM generation_steps WHERE job_id=? ORDER BY ordinal",
       [job.id],
     ),
     result = Object.fromEntries(steps.map((s) => [s.ordinal, json(s.output)])),
-    input = normalizedCurriculumRequest(json(job.input));
+    input = normalizedCurriculumRequest(json(job.input)),
+    finalReview = json(
+      steps
+        .filter((s) => s.ordinal >= 950 && s.ordinal < 1000)
+        .sort((a, b) => a.created_at - b.created_at)
+        .at(-1)?.output,
+      null,
+    );
   return {
     input,
     steps: result,
@@ -135,14 +186,8 @@ async function contextFor(db: DB, job: Row) {
     blueprint: result[6] || result[3],
     assessment: normalizedAssessmentDesign(result[7] || result[4]),
     expert: result[2]?.review,
-    critic:
-      json(
-        steps
-          .filter((s) => s.ordinal >= 950 && s.ordinal < 1000)
-          .sort((a, b) => a.created_at - b.created_at)
-          .at(-1)?.output,
-        null,
-      ) || result[5],
+    finalReview,
+    critic: finalReview || result[5],
   };
 }
 export function reviewBlocking(review: Row) {
@@ -220,6 +265,7 @@ export async function advanceGenerationJob(db: DB, userId: string, id: string) {
     async () => {
       const start = Date.now();
       let role: Role = "curriculum_intent";
+      let stepStatus = "completed";
       try {
         const context = await contextFor(db, job);
         let output: Row, input: Row;
@@ -269,10 +315,14 @@ export async function advanceGenerationJob(db: DB, userId: string, id: string) {
               !reviewBlocking(context.critic),
             skipAssessment =
               job.stage === 7 &&
+              !context.finalReview &&
+              (!context.critic || !reviewBlocking(context.critic)) &&
               context.steps[6] &&
               digest(context.steps[6]) === digest(context.steps[3]);
-          if (skipRefine) output = context.steps[3];
-          else if (skipAssessment) output = context.steps[4];
+          if (skipRefine) {
+            output = context.steps[3];
+            stepStatus = "skipped";
+          } else if (skipAssessment) output = context.steps[4];
           else if (job.stage === 4 || job.stage === 7) {
             const baseOrdinal = 1000 + job.stage * 100,
               allLessons = context.blueprint.modules.flatMap(
@@ -290,14 +340,31 @@ export async function advanceGenerationJob(db: DB, userId: string, id: string) {
                 (saved.length + 1) * chunkSize,
               );
               const repair = input.repair;
+              const lessonIds = new Set(allLessons.map((l: Row) => l.id));
+              const selectedIds = new Set(selected.map((l: Row) => l.id));
+              const previousAssessment =
+                job.stage === 7 ? context.assessment : undefined;
               input = {
                 repair,
                 intent: context.intent,
                 lessons: selected,
                 finalProject: context.blueprint.finalProject,
+                previousAssessment: previousAssessment && {
+                  lessons: previousAssessment.lessons.filter((l: Row) =>
+                    selectedIds.has(l.lessonId),
+                  ),
+                  finalAssessment: previousAssessment.finalAssessment,
+                },
+                reviewIssues:
+                  job.stage === 7
+                    ? context.critic?.issues?.filter(
+                        (issue: Row) =>
+                          !lessonIds.has(issue.target) || selectedIds.has(issue.target),
+                      )
+                    : undefined,
                 schema: z.toJSONSchema(assessmentDesignSchema),
                 instruction:
-                  "Return checks ONLY for these lesson IDs. Exactly ONE concise rubric criterion per lesson (under 60 characters), independentCheck under 90 characters. Keep final assessment global to the course outcomes.",
+                  "Use the supplied review issues to correct the previous assessment where applicable. Keep valid checks. Return checks ONLY for these lesson IDs. Exactly ONE concise rubric criterion per lesson (under 60 characters), independentCheck under 90 characters. Keep final assessment global to the course outcomes.",
               };
               const chunk = assessmentDesignSchema.parse(
                 parseModelJSON(
@@ -451,14 +518,16 @@ export async function advanceGenerationJob(db: DB, userId: string, id: string) {
                 if (current?.lease_token !== token)
                   throw new HttpError(409, "Задание изменено.");
                 const archived = await tx.all(
-                  "SELECT ordinal FROM generation_steps WHERE job_id=? AND ordinal>=900 AND ordinal<910",
+                  "SELECT ordinal,status FROM generation_steps WHERE job_id=? AND ordinal>=900 AND ordinal<910",
                   [id],
                 );
                 const previous = await tx.get(
                   "SELECT * FROM generation_steps WHERE job_id=? AND ordinal=6",
                   [id],
                 );
-                const used = archived.length + (previous ? 1 : 0);
+                const used =
+                  archived.filter((step) => step.status === "superseded").length +
+                  (previous?.status === "completed" ? 1 : 0);
                 await tx.run(
                   "INSERT INTO generation_steps(id,job_id,ordinal,role,input_hash,output,status,duration_ms,created_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(job_id,ordinal) DO UPDATE SET output=excluded.output,status=excluded.status,created_at=excluded.created_at",
                   [
@@ -484,7 +553,7 @@ export async function advanceGenerationJob(db: DB, userId: string, id: string) {
                         previous.role,
                         previous.input_hash,
                         previous.output,
-                        "superseded",
+                        previous.status === "skipped" ? "skipped" : "superseded",
                         previous.duration_ms,
                         Date.now(),
                       ],
@@ -508,10 +577,7 @@ export async function advanceGenerationJob(db: DB, userId: string, id: string) {
                         Date.now(),
                       ],
                     );
-                  await tx.run(
-                    "DELETE FROM generation_steps WHERE job_id=? AND (ordinal IN (6,7,8) OR (ordinal>=1700 AND ordinal<1800) OR (ordinal>=2200 AND ordinal<2400))",
-                    [id],
-                  );
+                  await clearRefinementParts(tx, id);
                   await tx.run(
                     "UPDATE generation_jobs SET stage=6,status='pending',lease_token=NULL,lease_until=0,attempts=0,error_code=?,updated_at=? WHERE id=?",
                     [
@@ -525,8 +591,8 @@ export async function advanceGenerationJob(db: DB, userId: string, id: string) {
                     "UPDATE generation_jobs SET status='failed',lease_token=NULL,lease_until=0,attempts=2,error_code=?,updated_at=? WHERE id=?",
                     [
                       validation.passed
-                        ? "Остались существенные замечания после двух проходов исправления. Требуется предметная проверка."
-                        : "Структура программы не прошла проверку: " +
+                        ? finalReviewFailure
+                        : invalidCurriculumStructure +
                           validation.errors.slice(0, 4).join(", ").slice(0, 250),
                       Date.now(),
                       id,
@@ -694,7 +760,7 @@ export async function advanceGenerationJob(db: DB, userId: string, id: string) {
           if (current?.lease_token !== token || current.status !== "running")
             throw new HttpError(409, "Сохранённый этап уже изменён.");
           await tx.run(
-            "INSERT INTO generation_steps(id,job_id,ordinal,role,input_hash,output,status,duration_ms,created_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(job_id,ordinal) DO UPDATE SET output=excluded.output,status=excluded.status,duration_ms=excluded.duration_ms",
+            "INSERT INTO generation_steps(id,job_id,ordinal,role,input_hash,output,status,duration_ms,created_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(job_id,ordinal) DO UPDATE SET input_hash=excluded.input_hash,output=excluded.output,status=excluded.status,duration_ms=excluded.duration_ms,created_at=excluded.created_at",
             [
               randomUUID(),
               id,
@@ -702,7 +768,7 @@ export async function advanceGenerationJob(db: DB, userId: string, id: string) {
               role,
               digest(input),
               JSON.stringify(output),
-              "completed",
+              stepStatus,
               Date.now() - start,
               Date.now(),
             ],

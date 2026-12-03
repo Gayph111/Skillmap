@@ -93,7 +93,11 @@ export function GenerationProgress({
   if (!job)
     return <p role="status">{error || "Открываем сохранённое задание…"}</p>;
   const blueprint = job.result?.blueprint,
-    plan = blueprint?.plan;
+    plan = blueprint?.plan,
+    reviewedSteps = job.steps.filter(
+      (s: Row) => s.output?.issues || s.output?.review,
+    );
+  if (job.retryRefinement) reviewedSteps.reverse();
   return (
     <section className="generation-workspace generation-progress">
       <div className="eyebrow">
@@ -152,7 +156,7 @@ export function GenerationProgress({
           <div key={s}>
             <span>{s}</span>
             <strong>
-              {job.steps.find((step: Row) => step.ordinal === i)
+              {i < job.stage && job.steps.some((step: Row) => step.ordinal === i)
                 ? "Сохранено"
                 : i === job.stage && job.status === "running"
                   ? "В работе"
@@ -172,33 +176,31 @@ export function GenerationProgress({
                 : job.errorCode}
         </p>
       )}
-      {job.steps.some((s: Row) => s.output?.issues || s.output?.review) && (
-        <details>
+      {reviewedSteps.length > 0 && (
+        <details open={job.retryRefinement || undefined}>
           <summary>Замечания и исправления проверки</summary>
-          {job.steps
-            .filter((s: Row) => s.output?.issues || s.output?.review)
-            .map((s: Row) => (
-              <div key={s.ordinal}>
-                <h3>{s.role}</h3>
-                <p>{(s.output.review || s.output).summary}</p>
-                <ul>
-                  {(s.output.review || s.output).issues?.map(
-                    (i: Row, index: number) => (
-                      <li key={index}>
-                        {i.target}: {i.message}
-                      </li>
-                    ),
-                  )}
-                </ul>
-                {s.output.changes && (
-                  <p>
-                    Дополнено: {s.output.changes.additions}; исправлено:{" "}
-                    {s.output.changes.corrections}; удалено:{" "}
-                    {s.output.changes.remove} понятий.
-                  </p>
+          {reviewedSteps.map((s: Row) => (
+            <div key={s.ordinal}>
+              <h3>{s.role}</h3>
+              <p>{(s.output.review || s.output).summary}</p>
+              <ul>
+                {(s.output.review || s.output).issues?.map(
+                  (i: Row, index: number) => (
+                    <li key={index}>
+                      {i.target}: {i.message}
+                    </li>
+                  ),
                 )}
-              </div>
-            ))}
+              </ul>
+              {s.output.changes && (
+                <p>
+                  Дополнено: {s.output.changes.additions}; исправлено:{" "}
+                  {s.output.changes.corrections}; удалено:{" "}
+                  {s.output.changes.remove} понятий.
+                </p>
+              )}
+            </div>
+          ))}
         </details>
       )}
       {plan && (
@@ -266,7 +268,9 @@ export function GenerationProgress({
           disabled={busy}
           onClick={() => action("retry")}
         >
-          Повторить текущий этап
+          {job.retryRefinement
+            ? "Исправить по замечаниям"
+            : "Повторить текущий этап"}
         </button>
       )}
       {!["completed", "cancelled"].includes(job.status) && (

@@ -8,6 +8,7 @@ import { DemoAIProvider } from "../lib/ai";
 import {
   advanceGenerationJob,
   createGenerationJob,
+  retryGenerationJob,
 } from "../lib/generation-jobs";
 import {
   registryErrors,
@@ -626,7 +627,7 @@ test("Optional unplanned domain nodes do not crash registry placement; missing r
   );
 });
 
-test("Stage eight repairs prerequisite order, then checks each registry part against the saved plan", async () => {
+test("Stage eight repairs plan order, resumes an exhausted assessment review, and checks each registry part", async () => {
   const f = await fixture();
   const complete = DemoAIProvider.prototype.complete;
   try {
@@ -686,6 +687,17 @@ test("Stage eight repairs prerequisite order, then checks each registry part aga
       summary: "Проверено",
       expertReviewRequired: true,
     };
+    const finalIssue = {
+      severity: "major",
+      target: "final-assessment",
+      message: "Укажите критерий проверки сложения с переносом.",
+    };
+    const lessonIssue = {
+      severity: "major",
+      target: "lesson-9",
+      message: "Укажите знак результата в критерии проверки.",
+    };
+    const correctedCriterion = "Сумма с переносом вычислена верно";
     const job = await createGenerationJob(f.db, "a", "curriculum", {
       goal: subject,
     });
@@ -705,7 +717,7 @@ test("Stage eight repairs prerequisite order, then checks each registry part aga
     const steps = {
       0: intent,
       1: { domain: subject, boundaries: [subject], excluded: [], concepts },
-      3: reversed,
+      3: blueprint,
       4: assessment,
       5: review,
       6: reversed,
@@ -721,7 +733,7 @@ test("Stage eight repairs prerequisite order, then checks each registry part aga
           "fixture",
           "fixture",
           JSON.stringify(output),
-          "completed",
+          Number(ordinal) === 6 ? "skipped" : "completed",
           0,
           Date.now(),
         ],
@@ -729,21 +741,58 @@ test("Stage eight repairs prerequisite order, then checks each registry part aga
     await f.db.run("UPDATE generation_jobs SET stage=8 WHERE id=?", [job.id]);
 
     let registryReviews = 0;
+    let repairAssessment = false;
     DemoAIProvider.prototype.complete = async function (role, data) {
-      if (role === "curriculum_verifier") return JSON.stringify(review);
+      if (role === "curriculum_verifier") {
+        const issues =
+          data.structuralIssues.passed &&
+          !data.assessment.finalAssessment.rubric.includes(correctedCriterion)
+            ? [finalIssue, lessonIssue]
+            : [];
+        return JSON.stringify({
+          ...review,
+          verdict: issues.length ? "revise" : "accept",
+          issues,
+        });
+      }
       if (role === "curriculum_refiner") {
-        assert.ok(
-          data.structuralIssues.errors.includes(
-            "concept_prerequisite_order:concept-1:concept-0",
-          ),
-        );
+        if (data.structuralIssues.passed) {
+          assert.deepEqual(data.criticIssues.issues, [finalIssue, lessonIssue]);
+        } else {
+          assert.equal(data.blueprint.modules[0].lessons[0].id, "lesson-10");
+          assert.ok(
+            data.structuralIssues.errors.includes(
+              "concept_prerequisite_order:concept-1:concept-0",
+            ),
+          );
+        }
         return JSON.stringify(blueprint);
       }
       if (role === "curriculum_assessment") {
         const selected = new Set(data.lessons.map((l: { id: string }) => l.id));
+        const checks = assessment.lessons.filter((a) => selected.has(a.lessonId));
+        assert.deepEqual(data.previousAssessment.lessons, checks);
+        const hasReview = data.reviewIssues.some(
+          (i: { target: string }) => i.target === finalIssue.target,
+        );
+        if (hasReview)
+          assert.deepEqual(data.reviewIssues, selected.has(lessonIssue.target)
+            ? [finalIssue, lessonIssue]
+            : [finalIssue]);
+        const revise = hasReview && repairAssessment;
         return JSON.stringify({
           ...assessment,
-          lessons: assessment.lessons.filter((a) => selected.has(a.lessonId)),
+          lessons: checks.map((a) =>
+            revise && a.lessonId === lessonIssue.target
+              ? { ...a, rubric: ["Знак результата верен"] }
+              : a,
+          ),
+          finalAssessment: revise
+            ? {
+                ...assessment.finalAssessment,
+                rubric: [correctedCriterion, "Разность верна"],
+              }
+            : assessment.finalAssessment,
         });
       }
       const output = await complete.call(this, role, data);
@@ -777,6 +826,26 @@ test("Stage eight repairs prerequisite order, then checks each registry part aga
     assert.equal((await advanceGenerationJob(f.db, "a", job.id)).stage, 7);
     assert.equal((await advanceGenerationJob(f.db, "a", job.id)).stage, 7);
     assert.equal((await advanceGenerationJob(f.db, "a", job.id)).stage, 8);
+    const secondRefinement = await advanceGenerationJob(f.db, "a", job.id);
+    assert.equal(secondRefinement.status, "pending");
+    assert.equal(secondRefinement.stage, 6);
+    assert.equal((await advanceGenerationJob(f.db, "a", job.id)).stage, 7);
+    assert.equal((await advanceGenerationJob(f.db, "a", job.id)).stage, 7);
+    assert.equal((await advanceGenerationJob(f.db, "a", job.id)).stage, 8);
+    const failed = await advanceGenerationJob(f.db, "a", job.id);
+    assert.equal(failed.status, "failed");
+    assert.equal(failed.stage, 8);
+    assert.equal(failed.retryRefinement, true);
+    assert.match(failed.errorCode, /Остались существенные замечания/);
+    assert.equal(registryReviews, 0);
+    await assert.rejects(retryGenerationJob(f.db, "b", job.id), /не найдено/);
+    const retried = await retryGenerationJob(f.db, "a", job.id);
+    assert.equal(retried.status, "pending");
+    assert.equal(retried.stage, 6);
+    repairAssessment = true;
+    assert.equal((await advanceGenerationJob(f.db, "a", job.id)).stage, 7);
+    assert.equal((await advanceGenerationJob(f.db, "a", job.id)).stage, 7);
+    assert.equal((await advanceGenerationJob(f.db, "a", job.id)).stage, 8);
     const first = await advanceGenerationJob(f.db, "a", job.id);
     assert.equal(first.status, "pending");
     assert.equal(first.stage, 8);
@@ -785,6 +854,9 @@ test("Stage eight repairs prerequisite order, then checks each registry part aga
     assert.equal(result.status, "review");
     assert.equal(result.stage, 9);
     assert.equal(registryReviews, 2);
+    const approvedAssessment = result.result.blueprint.assessment;
+    assert.equal(approvedAssessment.finalAssessment.rubric[0], correctedCriterion);
+    assert.deepEqual(approvedAssessment.lessons[9].rubric, ["Знак результата верен"]);
     const registry = result.result.blueprint.conceptRegistry;
     assert.equal(registry.length, 11);
     assert.deepEqual(registry[0].related, ["concept-10"]);
