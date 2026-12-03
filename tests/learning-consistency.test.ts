@@ -7,6 +7,7 @@ import { migrate } from "../lib/migrations";
 import { DemoAIProvider } from "../lib/ai";
 import {
   registryErrors,
+  buildRegistry,
   plannedConcepts,
   alignmentErrors,
   saveConcepts,
@@ -542,6 +543,7 @@ test("Deleting a review actor retains shared verified material without sharing l
 
 test("A legacy registry resumes checked parts across requests and never exposes a partial graph", async () => {
   const f = await fixture();
+  const complete = DemoAIProvider.prototype.complete;
   try {
     await f.db.run("DELETE FROM course_concepts WHERE course_id='course'");
     for (let i = 2; i < 4; i++) {
@@ -574,8 +576,22 @@ test("A legacy registry resumes checked parts across requests and never exposes 
       "SELECT COUNT(*) AS n FROM lce_checks WHERE kind='registry' AND status='passed'",
     ))!.n;
     assert.equal(completed, 1);
+    DemoAIProvider.prototype.complete = async function (role, input) {
+      const output = await complete.call(this, role, input);
+      if (role !== "concept_registry" || !input.existingConcepts?.length)
+        return output;
+      const parsed = JSON.parse(output);
+      parsed.concepts.unshift({
+        ...input.existingConcepts[0],
+        definition: "Неверная попытка перезаписи прежнего понятия",
+      });
+      return JSON.stringify(parsed);
+    };
     const concepts = await ensureCourseConcepts(f.db, "a", "course", 1);
     assert.equal(concepts.length, 4);
+    assert.ok(
+      concepts.every((c) => !c.definition.includes("попытка перезаписи")),
+    );
     assert.equal(
       (await f.db.get(
         "SELECT COUNT(*) AS n FROM lce_checks WHERE kind='registry' AND status='passed'",
@@ -583,6 +599,7 @@ test("A legacy registry resumes checked parts across requests and never exposes 
       2,
     );
   } finally {
+    DemoAIProvider.prototype.complete = complete;
     f.close();
   }
 });
@@ -603,4 +620,40 @@ test("Optional unplanned domain nodes do not crash registry placement; missing r
       ),
     /предварительного понятия/,
   );
+});
+
+test("A timed-out registry review resumes its persisted candidate without another generation", async () => {
+  const f = await fixture(),
+    complete = DemoAIProvider.prototype.complete;
+  let generated = 0,
+    fail = true;
+  try {
+    const lessons = await f.db.all(
+        "SELECT id,title,position,content FROM lessons WHERE course_id='course' ORDER BY position",
+      ),
+      input = { course: { id: "course" }, lessons };
+    DemoAIProvider.prototype.complete = async function (role, data) {
+      if (role === "concept_registry") generated++;
+      if (role === "consistency_review" && fail)
+        throw Error("Temporary review timeout");
+      return complete.call(this, role, data);
+    };
+    await assert.rejects(
+      buildRegistry(f.db, "a", input),
+      /Temporary review timeout/,
+    );
+    assert.equal(
+      (await f.db.get(
+        "SELECT COUNT(*) AS n FROM lce_checks WHERE status='candidate'",
+      ))!.n,
+      1,
+    );
+    fail = false;
+    const result = await buildRegistry(f.db, "a", input);
+    assert.equal(result.length, 2);
+    assert.equal(generated, 1);
+  } finally {
+    DemoAIProvider.prototype.complete = complete;
+    f.close();
+  }
 });

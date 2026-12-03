@@ -25,7 +25,7 @@ export const conceptSchema = z
   })
   .strict();
 export const registrySchema = z
-  .object({ concepts: z.array(conceptSchema).min(1).max(160) })
+  .object({ concepts: z.array(conceptSchema).max(160) })
   .strict();
 export type CourseConcept = z.infer<typeof conceptSchema>;
 export const bundleExerciseSchema = z

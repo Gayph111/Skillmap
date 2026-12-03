@@ -202,22 +202,53 @@ export async function buildRegistry(
 ) {
   const remaining = generationBudget(),
     started = Date.now();
-  let feedback: unknown = [],
-    candidate: unknown = null;
+  const target = jobId || input.course?.id || "registry",
+    sourceHash = lceHash(input);
+  const saved = await db.get(
+    "SELECT candidate,report,status FROM lce_checks WHERE target_id=? AND kind='registry' AND source_hash=? AND status IN ('candidate','rejected') ORDER BY created_at DESC LIMIT 1",
+    [target, sourceHash],
+  );
+  let candidate: unknown = saved ? json(saved.candidate) : null;
+  const previousReport = json(saved?.report);
+  let feedback: unknown = [
+    ...(previousReport.structuralErrors || []),
+    ...(previousReport.violations || []).map((v: Row) => v.detail),
+  ];
   for (let pass = 0; pass < 2; pass++) {
     const output = registrySchema.parse(
-      await ai(
-        "concept_registry",
-        {
-          ...input,
-          feedback,
-          previousCandidate: candidate,
-          requestTimeoutMs: remaining(180000),
-        },
-        registrySchema,
-      ),
+      pass === 0 && saved?.status === "candidate"
+        ? candidate
+        : await ai(
+            "concept_registry",
+            {
+              ...input,
+              feedback,
+              previousCandidate: candidate,
+              requestTimeoutMs: remaining(180000),
+            },
+            registrySchema,
+          ),
     );
+    if (!input.selectedConcepts) {
+      const existingIds = new Set(
+        (input.existingConcepts || []).map((c: CourseConcept) => c.id),
+      );
+      output.concepts = output.concepts.filter((c) => !existingIds.has(c.id));
+    }
     candidate = output;
+    await recordCheck(
+      db,
+      userId,
+      null,
+      "registry",
+      target,
+      sourceHash,
+      { stage: "awaiting_review" },
+      output,
+      "candidate",
+      started,
+      jobId,
+    );
     const lessons = (input.allLessons || input.lessons) as Row[];
     const errors = registryErrors(
       [
@@ -390,6 +421,7 @@ export async function ensureCourseConcepts(
         generated++;
       }
       const errors = registryErrors(result, lessons);
+      if (!result.length) errors.push("Не выделены учебные понятия курса.");
       if (errors.length)
         throw new HttpError(
           422,
