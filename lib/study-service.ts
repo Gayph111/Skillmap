@@ -18,6 +18,7 @@ import {
   requiredConceptGate,
   conceptEvent,
 } from "./learning-consistency";
+import { generationBudget } from "./generation-budget";
 import type { ConsistencyBundle } from "./lce-contracts";
 import {
   accessibleLesson,
@@ -77,6 +78,7 @@ export async function prepareExperience(db: DB, lesson: Row, userId: string) {
     let work = preparing.get(key);
     if (!work) {
       work = (async () => {
+        const remaining = generationBudget();
         const course = await db.get(
           "SELECT title,goal FROM courses WHERE id=?",
           [lesson.course_id],
@@ -100,7 +102,7 @@ export async function prepareExperience(db: DB, lesson: Row, userId: string) {
               labKind: labFor(lesson as any, course as any),
               learningConsistency: await knowledgeContext(db, userId, lesson),
               feedback,
-              requestTimeoutMs: 90000,
+              requestTimeoutMs: remaining(),
               schema: z.toJSONSchema(experienceSchema),
             },
             true,
@@ -114,6 +116,8 @@ export async function prepareExperience(db: DB, lesson: Row, userId: string) {
             experienceBundle(lesson, candidate),
             "active",
             candidate,
+            undefined,
+            remaining(),
           );
           if (checked.approved) {
             pack = candidate;
@@ -289,8 +293,14 @@ export async function studyAction(
       const q = stored!.pack[a.kind];
       const correct = q.answerIndex === a.answer;
       const reviewed = await tx.get(
-        "SELECT report FROM lce_checks WHERE user_id=? AND lesson_id=? AND kind='active' AND status IN ('passed','repaired') ORDER BY created_at DESC LIMIT 1",
-        [userId, lesson.id],
+        "SELECT report FROM lce_checks WHERE lesson_id=? AND source_hash=? AND kind='active' AND status IN ('passed','repaired') ORDER BY created_at DESC LIMIT 1",
+        [
+          lesson.id,
+          lceHash({
+            bundle: experienceBundle(lesson, stored!.pack),
+            extra: stored!.pack,
+          }),
+        ],
       );
       const concepts =
         json(reviewed?.report).assessments?.find(
@@ -411,8 +421,11 @@ export async function activeExercise(
     ],
   );
   const check = await db.get(
-    "SELECT id,report FROM lce_checks WHERE user_id=? AND lesson_id=? AND kind='active' AND status IN ('passed','repaired') ORDER BY created_at DESC LIMIT 1",
-    [userId, lesson.id],
+    "SELECT id,report FROM lce_checks WHERE lesson_id=? AND source_hash=? AND kind='active' AND status IN ('passed','repaired') ORDER BY created_at DESC LIMIT 1",
+    [
+      lesson.id,
+      lceHash({ bundle: experienceBundle(lesson, pack), extra: pack }),
+    ],
   );
   if (check)
     await persistAlignment(
@@ -485,8 +498,14 @@ export async function microPrerequisites(
   const stored = await cached(db, lesson);
   if (!stored) throw new HttpError(409, "Сначала подготовьте задания урока.");
   let check = await db.get(
-    "SELECT report,candidate FROM lce_checks WHERE user_id=? AND lesson_id=? AND kind='active' AND status IN ('passed','repaired') ORDER BY created_at DESC LIMIT 1",
-    [userId, lesson.id],
+    "SELECT report,candidate FROM lce_checks WHERE lesson_id=? AND source_hash=? AND kind='active' AND status IN ('passed','repaired') ORDER BY created_at DESC LIMIT 1",
+    [
+      lesson.id,
+      lceHash({
+        bundle: experienceBundle(lesson, stored.pack),
+        extra: stored.pack,
+      }),
+    ],
   );
   if (!check || json(check.candidate).theory !== lesson.content) {
     const checked = await reviewConsistency(

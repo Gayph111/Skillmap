@@ -264,7 +264,7 @@ export async function ensureCourseConcepts(
   userId: string,
   courseId: string,
 ) {
-  let concepts = await conceptsFor(db, courseId);
+  const concepts = await conceptsFor(db, courseId);
   if (concepts.length) return concepts;
   let work = registries.get(courseId);
   if (!work) {
@@ -451,6 +451,7 @@ export async function reviewConsistency(
   kind: string,
   extra?: unknown,
   override?: CourseConcept[],
+  requestTimeoutMs = 90000,
 ) {
   const start = Date.now(),
     context = await knowledgeContext(db, userId, lesson, override);
@@ -463,7 +464,7 @@ export async function reviewConsistency(
         ...context,
         bundle,
         extra: extra || null,
-        requestTimeoutMs: 90000,
+        requestTimeoutMs,
       },
       consistencyReviewSchema,
     ),
@@ -520,6 +521,7 @@ export async function repairAndReview(
       kind,
       undefined,
       registry,
+      remaining(),
     );
     if (result.approved) {
       if (registry) await saveConcepts(db, lesson.course_id, registry);
@@ -992,8 +994,8 @@ export async function requiredConceptGate(
     .filter(
       (s) =>
         required.has(s.concept_id) &&
-        s.observations >= 2 &&
-        s.probability < 0.35,
+        (s.state === "NEEDS_REVIEW" ||
+          (s.observations >= 2 && s.probability < 0.35)),
     )
     .map((s) => s.concept_id);
   return {

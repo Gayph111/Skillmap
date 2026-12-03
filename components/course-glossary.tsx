@@ -11,7 +11,7 @@ import {
   type ReactElement,
   type ReactNode,
 } from "react";
-import { api } from "./ui";
+import { api, RichText } from "./ui";
 import type { Row } from "@/lib/types";
 const GlossaryContext = createContext<{
   concepts: Row[];
@@ -94,15 +94,19 @@ export function CourseGlossary({
   const dialog = useRef<HTMLDialogElement>(null);
   useEffect(() => {
     let cancelled = false;
-    api("learning-consistency?course=" + encodeURIComponent(courseId))
-      .then((r) => {
-        if (!cancelled) setConcepts(r.concepts);
-      })
-      .catch((e) => {
-        if (!cancelled) setError(e.message);
-      });
+    const refresh = () =>
+      api("learning-consistency?course=" + encodeURIComponent(courseId))
+        .then((r) => {
+          if (!cancelled) setConcepts(r.concepts);
+        })
+        .catch((e) => {
+          if (!cancelled) setError(e.message);
+        });
+    void refresh();
+    window.addEventListener("skillmap-knowledge-updated", refresh);
     return () => {
       cancelled = true;
+      window.removeEventListener("skillmap-knowledge-updated", refresh);
     };
   }, [courseId, lessonId]);
   useEffect(() => {
@@ -116,7 +120,18 @@ export function CourseGlossary({
       courseId,
       lessonId,
       conceptId: c.id,
-    }).then(r=>{setConcepts(items=>items.map(item=>item.id===c.id?{...item,state:r.state}:item));setSelected(previous=>previous?.id===c.id?{...previous,state:r.state}:previous);}).catch((e) => setError(e.message));
+    })
+      .then((r) => {
+        setConcepts((items) =>
+          items.map((item) =>
+            item.id === c.id ? { ...item, state: r.state } : item,
+          ),
+        );
+        setSelected((previous) =>
+          previous?.id === c.id ? { ...previous, state: r.state } : previous,
+        );
+      })
+      .catch((e) => setError(e.message));
   }
   return (
     <GlossaryContext.Provider value={{ concepts, open }}>
@@ -166,11 +181,11 @@ export function CourseGlossary({
                 Закрыть
               </button>
             </header>
-            <p>{selected.definition}</p>
-            <p>{selected.simpleExplanation}</p>
+            <RichText>{selected.definition}</RichText>
+            <RichText>{selected.simpleExplanation}</RichText>
             <section className="concept-example">
               <strong>Разобранный пример</strong>
-              <p style={{ whiteSpace: "pre-wrap" }}>{selected.example}</p>
+              <RichText>{selected.example}</RichText>
             </section>
             <p>{names[selected.state]}</p>
             <small>Открытие объяснения не означает освоение понятия.</small>
@@ -240,7 +255,7 @@ export function PrerequisiteGate({
   lessonId?: string;
   micro?: string;
   children?: ReactNode;
-  render?:(gate:Row)=>ReactNode;
+  render?: (gate: Row) => ReactNode;
 }) {
   const [gate, setGate] = useState<Row | null>(null),
     [error, setError] = useState(""),
@@ -296,10 +311,10 @@ export function PrerequisiteGate({
         {gate.bridges.map((b: Row) => (
           <section key={b.id}>
             <h4>{b.body.title}</h4>
-            <p>{b.body.explanation}</p>
-            <p className="concept-example" style={{ whiteSpace: "pre-wrap" }}>
-              {b.body.example}
-            </p>
+            <RichText>{b.body.explanation}</RichText>
+            <div className="concept-example">
+              <RichText>{b.body.example}</RichText>
+            </div>
           </section>
         ))}
         <button
@@ -313,6 +328,7 @@ export function PrerequisiteGate({
                   action: "ack",
                   bridgeId: b.id,
                 });
+              window.dispatchEvent(new Event("skillmap-knowledge-updated"));
               setRevision((v) => v + 1);
             } catch (e) {
               setError((e as Error).message);
@@ -328,7 +344,7 @@ export function PrerequisiteGate({
   return (
     <>
       {gate.guidance && <p className="knowledge-bridge">{gate.guidance}</p>}
-      {render?render(gate):children}
+      {render ? render(gate) : children}
     </>
   );
 }

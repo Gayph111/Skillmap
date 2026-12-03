@@ -90,6 +90,13 @@ const secondary = [
   { url: "/history", title: "История обучения", icon: History },
   { url: "/profile", title: "Настройки", icon: User },
 ];
+function rememberCourse(id: string) {
+  try {
+    localStorage.setItem("skillmap-active-course", id);
+  } catch {
+    /* Account progress lives in the database. */
+  }
+}
 export default function Application() {
   const pathname = usePathname(),
     query = useSearchParams();
@@ -133,7 +140,7 @@ export default function Application() {
     const id =
       query.get("course") || (route === "course" ? pathname.split("/")[2] : "");
     if (id && data?.courses.some((c: Course) => c.id === id && c.enrolled)) {
-      localStorage.setItem("skillmap-active-course", id);
+      rememberCourse(id);
       setActiveId(id);
     }
   }, [pathname, query, data, route]);
@@ -162,7 +169,11 @@ export default function Application() {
     };
   }, []);
   useEffect(() => {
-    setActiveId(localStorage.getItem("skillmap-active-course") || "");
+    try {
+      setActiveId(localStorage.getItem("skillmap-active-course") || "");
+    } catch {
+      /* Storage restrictions must not prevent account access. */
+    }
     refresh().catch((e) => {
       if (/Войдите в аккаунт/.test(e.message)) {
         location.assign(
@@ -779,7 +790,7 @@ function MapPage({ courses, course }: { courses: Course[]; course: Course }) {
     setBusy(true);
     try {
       await api(`courses/${course.id}/enroll`, {});
-      localStorage.setItem("skillmap-active-course", course.id);
+      rememberCourse(course.id);
       const s = nextLearningSkill(course) || course.skills[0];
       location.href = `/course/${course.id}?lesson=${s.lesson_id}`;
     } catch (e) {

@@ -504,3 +504,36 @@ test("The catalogue contains full course programmes, keeps broad goals supported
   );
   assert.equal(topicSupport("Телепортация силой мысли").status, "unsupported");
 });
+
+test("Deleting a review actor retains shared verified material without sharing learner knowledge", async () => {
+  const f = await fixture();
+  try {
+    await ensureLessonConsistency(f.db, "b", f.lesson);
+    const check = (await f.db.get(
+      "SELECT id FROM lce_checks WHERE user_id='b' AND kind='lesson' AND status='passed'",
+    ))!;
+    assert.ok(check);
+    await f.db.run("DELETE FROM users WHERE id='b'");
+    assert.equal(
+      (await f.db.get("SELECT user_id FROM lce_checks WHERE id=?", [check.id]))!
+        .user_id,
+      null,
+    );
+    const gate = await prepareExerciseGate(
+      f.db,
+      "a",
+      f.lesson,
+      (await f.db.get("SELECT * FROM exercises WHERE id='exercise'"))!,
+    );
+    assert.equal(gate.ready, false);
+    assert.ok(gate.bridges.length > 0);
+    assert.equal(
+      (await f.db.get(
+        "SELECT COUNT(*) AS n FROM exercise_alignment WHERE exercise_id='exercise'",
+      ))!.n,
+      1,
+    );
+  } finally {
+    f.close();
+  }
+});

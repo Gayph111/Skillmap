@@ -1,10 +1,10 @@
-import {prepareTestAnswer} from "./helpers/learning";
+import { prepareTestAnswer } from "./helpers/learning";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 const base = process.env.TEST_URL || "http://127.0.0.1:3001";
 async function call(path: string, body?: unknown, cookie = "", origin = base) {
-  await prepareTestAnswer(base,path,body,cookie,origin);
+  await prepareTestAnswer(base, path, body, cookie, origin);
   const response = await fetch(`${base}/api/${path}`, {
     method: body === undefined ? "GET" : "POST",
     headers: {
@@ -112,4 +112,40 @@ test("Automatic entry still rejects foreign writes and cannot select another use
     400,
   );
   assert.equal((await call("dashboard")).response.status, 401);
+});
+
+test("A fresh device can sign in on its first request and owns a separate persistent session", async () => {
+  const login = "device-" + randomUUID().slice(0, 8),
+    password = randomUUID();
+  const registered = await call("auth/register", { login, password });
+  assert.equal(registered.response.status, 200);
+  const firstCookie = registered.response.headers
+    .get("set-cookie")!
+    .split(";")[0];
+  const first = await call("dashboard", undefined, firstCookie);
+  const signedIn = await call("auth/login", { login, password });
+  assert.equal(signedIn.response.status, 200);
+  const secondCookie = signedIn.response.headers
+    .get("set-cookie")!
+    .split(";")[0];
+  assert.notEqual(firstCookie, secondCookie);
+  const second = await call("dashboard", undefined, secondCookie);
+  assert.equal(second.response.status, 200);
+  assert.equal(second.data.user.id, first.data.user.id);
+  assert.equal(
+    (await call("auth/logout", {}, firstCookie)).response.status,
+    200,
+  );
+  assert.equal(
+    (await call("dashboard", undefined, firstCookie)).response.status,
+    401,
+  );
+  assert.equal(
+    (await call("dashboard", undefined, secondCookie)).data.user.id,
+    first.data.user.id,
+  );
+  assert.equal(
+    (await call("auth/logout", {}, secondCookie)).response.status,
+    200,
+  );
 });

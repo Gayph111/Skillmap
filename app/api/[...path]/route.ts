@@ -451,10 +451,23 @@ async function getRoute(request: Request, context: Context) {
         const lesson = await accessibleLesson(db, exercise.lesson_id, user.id);
         await requireUnlocked(db, lesson, user.id);
         await ensureLessonConsistency(db, user.id, lesson);
-        if(!exercise.user_id&&exercise.phase==null&&!(await alignedExercises(db,lesson,[exercise])).length){
-          const candidates=await db.all("SELECT * FROM exercises WHERE lesson_id=? AND user_id IS NULL AND phase IS NULL ORDER BY id",[lesson.id]);
-          const replacement=(await alignedExercises(db,lesson,candidates))[0];
-          if(replacement)return respond({...await prepareExerciseGate(db,user.id,lesson,replacement),replacementExercise:publicExercise(replacement)});
+        if (
+          !exercise.user_id &&
+          exercise.phase == null &&
+          !(await alignedExercises(db, lesson, [exercise])).length
+        ) {
+          const candidates = await db.all(
+            "SELECT * FROM exercises WHERE lesson_id=? AND user_id IS NULL AND phase IS NULL ORDER BY id",
+            [lesson.id],
+          );
+          const replacement = (
+            await alignedExercises(db, lesson, candidates)
+          )[0];
+          if (replacement)
+            return respond({
+              ...(await prepareExerciseGate(db, user.id, lesson, replacement)),
+              replacementExercise: publicExercise(replacement),
+            });
         }
         return respond(
           await prepareExerciseGate(db, user.id, lesson, exercise),
@@ -615,16 +628,17 @@ async function postRoute(request: Request, context: Context) {
   try {
     checkCodexHost(request);
     checkOrigin(request);
-    await ensureSeed();
     const p = (await context.params).path;
     const input: any = await limitedJSON(request);
+    // A first visit can open the account screen without waking the database.
+    if (p[0] === "workspace" && process.env.REQUIRE_ACCOUNT === "true") {
+      z.object({}).strict().parse(input);
+      if (!isRegistered(await currentUser()))
+        return respond({ user: null, requiresAccount: true });
+    }
+    await ensureSeed();
     const db = await database();
     if (p[0] === "workspace") {
-      if (process.env.REQUIRE_ACCOUNT === "true") {
-        const existing = await currentUser();
-        if (!isRegistered(existing))
-          return respond({ user: null, requiresAccount: true });
-      }
       await persistentRateLimit(
         db,
         "workspace:" + (request.headers.get("x-forwarded-for") || "local"),
@@ -837,8 +851,11 @@ async function postRoute(request: Request, context: Context) {
           prompt: `Разбери понятие «${concept.title}» простыми словами с новым примером. Помоги вернуться к текущему уроку.`,
         });
       }
-      const state=await db.get("SELECT state FROM concept_knowledge WHERE user_id=? AND course_id=? AND concept_id=?",[user.id,lesson.course_id,concept.id]);
-      return respond({ state:state?.state||"EXPLAINED" });
+      const state = await db.get(
+        "SELECT state FROM concept_knowledge WHERE user_id=? AND course_id=? AND concept_id=?",
+        [user.id, lesson.course_id, concept.id],
+      );
+      return respond({ state: state?.state || "EXPLAINED" });
     }
     if (p[0] === "didapt-v2")
       return respond(await didaptPost(db, user.id, p, input));

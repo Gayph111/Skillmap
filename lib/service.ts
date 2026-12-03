@@ -28,6 +28,9 @@ import {
   ensureLessonConsistency,
   prepareExerciseGate,
   recordConceptAttempt,
+  knowledgeContext,
+  reviewConsistency,
+  exerciseBundle,
 } from "./learning-consistency";
 import type {
   Exercise,
@@ -208,7 +211,27 @@ export async function createIntervention(
     decision,
     lesson,
     ex ? parseExercise(ex) : undefined,
+    lesson ? await knowledgeContext(db, userId, lesson) : undefined,
   );
+  if (lesson) {
+    const checked = await reviewConsistency(
+      db,
+      userId,
+      lesson,
+      {
+        theory: lesson.content,
+        exercises: ex ? [exerciseBundle(ex)] : [],
+      },
+      "legacy-component",
+      generated.config,
+    );
+    if (!checked.approved)
+      throw new HttpError(
+        422,
+        "Компонент требует пояснения понятий и не опубликован.",
+      );
+    Object.assign(generated.validation, { lceCheckId: checked.id });
+  }
   const eventId = randomUUID(),
     id = randomUUID(),
     componentId = randomUUID();
@@ -621,13 +644,27 @@ export async function attempt(userId: string, input: Row) {
       const skill = await tx.get("SELECT * FROM skills WHERE id=?", [
         lesson.skill_id,
       ]);
-      intervention = await createIntervention(
-        tx,
-        userId,
-        skill!,
-        decision,
-        model,
-      );
+      try {
+        intervention = await createIntervention(
+          tx,
+          userId,
+          skill!,
+          decision,
+          model,
+        );
+      } catch (error) {
+        if (!(error instanceof HttpError) || error.status !== 422) throw error;
+        // An optional rejected component must not undo the learner's valid answer.
+        await recordTrace(
+          tx,
+          "Learning Consistency",
+          "legacy-component",
+          "rejected",
+          { skillId: lesson.skill_id },
+          { published: false, attemptPreserved: true },
+          0,
+        );
+      }
     } else
       await tx.run(
         "INSERT INTO didapt_events(id,user_id,skill_id,signals,decision,created_at) VALUES(?,?,?,?,?,?)",

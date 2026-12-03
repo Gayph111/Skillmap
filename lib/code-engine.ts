@@ -220,6 +220,7 @@ export async function generateComponent(
   decision: Decision,
   lesson?: any,
   exercise?: any,
+  learningConsistency?: unknown,
 ) {
   const fallback = componentFor(topic, decision, lesson, exercise);
   const result = await aiWithFallback(
@@ -227,7 +228,8 @@ export async function generateComponent(
     {
       topic,
       decision,
-      lesson: lesson?.content?.slice(0, 2000),
+      lesson: lesson?.content,
+      learningConsistency,
       exercise,
       primitives: primitiveNames,
       schema:
@@ -250,7 +252,7 @@ export async function generateComponent(
     try {
       const review = await aiWithFallback(
         "review",
-        { topic, config, lesson: lesson?.content?.slice(0, 2000) },
+        { topic, config, lesson: lesson?.content, learningConsistency },
         true,
       );
       const parsed = z
