@@ -301,6 +301,17 @@ export async function buildRegistry(
     );
     if (approved) return output.concepts;
   }
+  if (!jobId) {
+    const rejected = await db.get(
+      "SELECT COUNT(*) AS n FROM lce_checks WHERE target_id=? AND kind='registry' AND source_hash=? AND status='rejected'",
+      [target, sourceHash],
+    );
+    if (Number(rejected?.n || 0) < 6)
+      throw new HttpError(
+        425,
+        "Проверка запросила уточнение примеров и зависимостей. Сохранённую часть исправляем автоматически…",
+      );
+  }
   throw new HttpError(
     422,
     "Реестр понятий не прошёл проверку определений и зависимостей. Этап сохранён для повторной подготовки.",

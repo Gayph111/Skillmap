@@ -657,3 +657,55 @@ test("A timed-out registry review resumes its persisted candidate without anothe
     f.close();
   }
 });
+
+test("Semantic registry corrections resume automatically but stop after six rejected reviews", async () => {
+  const f = await fixture(),
+    complete = DemoAIProvider.prototype.complete;
+  let reviews = 0;
+  try {
+    const lessons = await f.db.all(
+        "SELECT id,title,position,content FROM lessons WHERE course_id='course' ORDER BY position",
+      ),
+      input = { course: { id: "course" }, lessons };
+    DemoAIProvider.prototype.complete = async function (role, data) {
+      if (role !== "consistency_review") return complete.call(this, role, data);
+      reviews++;
+      return JSON.stringify({
+        approved: false,
+        violations: [
+          {
+            code: "missing_example",
+            target: "registry",
+            conceptIds: [],
+            detail: "Нужен содержательный пример применения.",
+          },
+        ],
+        usage: [],
+        assessments: [],
+        additionalConcepts: [],
+      });
+    };
+    await assert.rejects(
+      buildRegistry(f.db, "a", input),
+      (e: any) => e.status === 425,
+    );
+    await assert.rejects(
+      buildRegistry(f.db, "a", input),
+      (e: any) => e.status === 425,
+    );
+    await assert.rejects(
+      buildRegistry(f.db, "a", input),
+      (e: any) => e.status === 422,
+    );
+    assert.equal(reviews, 6);
+    assert.equal(
+      (await f.db.get(
+        "SELECT COUNT(*) AS n FROM lce_checks WHERE status IN ('passed','repaired')",
+      ))!.n,
+      0,
+    );
+  } finally {
+    DemoAIProvider.prototype.complete = complete;
+    f.close();
+  }
+});
