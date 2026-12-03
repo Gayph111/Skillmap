@@ -207,7 +207,7 @@ test("Assistant executes real tools once, previews complex widgets, explains the
       message: "Что умеет DidApt?",
     });
     assert.equal(facts.provider, "platform-registry");
-    assert.match(facts.content, /отдельным контрольным заданием/);
+    assert.match(facts.content, /TypeScript Playground/);
     assert.equal(facts.actions.length, 0);
     const failed = await assistantChat(f.db, "b", {
       message: "Создай уникальную мини-игру",

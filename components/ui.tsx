@@ -33,6 +33,7 @@ export async function api(
     const r = await fetch("/api/" + path, {
       method: body === undefined ? "GET" : "POST",
       credentials: "same-origin",
+      keepalive: path === "personal-components" && body?.action === "save",
       cache: "no-store",
       headers: body === undefined ? {} : { "Content-Type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),

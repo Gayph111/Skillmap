@@ -3,16 +3,17 @@ import { parse } from "acorn";
 import postcss from "postcss";
 import {
   interactiveSchema,
+  interactiveStructureSchema,
   type InteractiveSource,
 } from "./interactive-contract";
 import { expressionValue } from "./artifact-runtime";
 const tags = new Set(
-  "section div p h2 h3 h4 span strong em small button label input select option output ul ol li table thead tbody tr th td svg g rect circle line path polyline polygon text".split(
+  "section textarea div p h2 h3 h4 span strong em small button label input select option output ul ol li table thead tbody tr th td svg g rect circle line path polyline polygon text".split(
     " ",
   ),
 );
 const attributes = new Set(
-  "id class type value min max step placeholder for aria-label role data-action data-value draggable disabled viewBox viewbox width height x y x1 y1 x2 y2 cx cy r d points fill stroke stroke-width text-anchor".split(
+  "rows cols maxlength readonly checked id class type value min max step placeholder for aria-label role data-action data-value draggable disabled viewBox viewbox width height x y x1 y1 x2 y2 cx cy r d points fill stroke stroke-width text-anchor".split(
     " ",
   ),
 );
@@ -32,12 +33,11 @@ for (const property of "letter-spacing text-transform outline outline-color outl
   cssProperties.add(property);
 const normalize = (s: string) =>
   s.normalize("NFKC").replace(/\s+/g, " ").trim().toLowerCase();
-export function validateInteractive(
+export function validatePersonalComponent(
   input: unknown,
-  source?: string,
-  originalPrompt?: string,
-): InteractiveSource {
-  const s = interactiveSchema.parse(input),
+  requireControls = false,
+) {
+  const s = interactiveStructureSchema.strip().parse(input),
     fragment = parseFragment(s.html),
     ids = new Set<string>();
   let nodes = 0,
@@ -69,7 +69,7 @@ export function validateInteractive(
         )
           throw Error("Недопустимый цвет");
       }
-      if (["button", "input", "select"].includes(n.tagName)) {
+      if (["button", "input", "select", "textarea"].includes(n.tagName)) {
         controls++;
         if (!n.attrs.some((a: any) => a.name === "data-action"))
           throw Error("У элемента управления нет действия");
@@ -78,7 +78,7 @@ export function validateInteractive(
     for (const c of n.childNodes || []) visit(c, depth + 1);
   }
   visit(fragment);
-  if (!controls || !ids.size)
+  if (!ids.size || (requireControls && !controls))
     throw Error("В компоненте нет работающих элементов управления");
   if ([...ids].some((id) => id.startsWith("host-") || id === "game-root"))
     throw Error("Зарезервированный ID элемента");
@@ -152,6 +152,18 @@ export function validateInteractive(
   const state = JSON.parse(s.initialState);
   if (!state || Array.isArray(state) || typeof state !== "object")
     throw Error("Начальное состояние должно быть объектом");
+  return { ...s, html: serialize(fragment) };
+}
+export function validateInteractive(
+  input: unknown,
+  source?: string,
+  originalPrompt?: string,
+): InteractiveSource {
+  const s = interactiveSchema.parse(input);
+  const structure = validatePersonalComponent(
+    interactiveStructureSchema.strip().parse(s),
+    true,
+  );
   const c = s.check;
   if (
     c.kind === "choice" &&
@@ -174,7 +186,7 @@ export function validateInteractive(
     throw Error("Правило проверки не подтверждено цитатой из урока");
   if (originalPrompt && normalize(c.prompt) === normalize(originalPrompt))
     throw Error("Контрольный вопрос должен отличаться от исходного");
-  return { ...s, html: serialize(fragment) };
+  return { ...s, html: structure.html };
 }
 export function scopeInteractiveCSS(css: string) {
   const root = postcss.parse(css);

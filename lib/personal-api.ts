@@ -49,6 +49,7 @@ export async function personalPost(db: DB, userId: string, input: unknown) {
         "personal_ui_state",
         "personal_ui_versions",
         "personal_artifacts",
+        "personal_components",
         "assistant_messages",
         "assistant_operations",
         "device_link_codes",
@@ -96,6 +97,7 @@ export async function exportPersonalData(db: DB, userId: string) {
       "SELECT id,lesson_id,request,config,status,version,validation,created_at FROM personal_artifacts WHERE user_id=? ORDER BY created_at",
       [userId],
     ),
+    tools: await db.all("SELECT id,course_id,title,kind,placement,config,state,revision,active,request,created_at,updated_at FROM personal_components WHERE user_id=? ORDER BY created_at",[userId]),
     assistant: await db.all(
       "SELECT id,scope,role,content,actions,created_at FROM assistant_messages WHERE user_id=? ORDER BY created_at",
       [userId],

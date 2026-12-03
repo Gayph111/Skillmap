@@ -14,6 +14,8 @@ import {
   interactiveSchema,
   interactiveReviewSchema,
 } from "./interactive-contract";
+import {designDraftSchema} from "./personal-design";
+import {personalComponentDraftSchema,personalReviewSchema} from "./personal-component-contract";
 import { primitiveNames } from "./types";
 type Schema = Record<string, any>;
 const text = { type: "string" };
@@ -60,6 +62,9 @@ const activeQuestion = object({
   explanation: text,
 });
 export const codexOutputSchemas: Record<string, Schema> = {
+  personal_design: z.toJSONSchema(designDraftSchema),
+  personal_component: z.toJSONSchema(personalComponentDraftSchema),
+  personal_component_review: z.toJSONSchema(personalReviewSchema),
   diagnostic: z.toJSONSchema(diagnosticDraftSchema),
   diagnostic_review: z.toJSONSchema(diagnosticReviewSchema),
   concept_registry: z.toJSONSchema(registrySchema),
@@ -104,6 +109,8 @@ export const codexOutputSchemas: Record<string, Schema> = {
             "update_theme",
             "update_layout",
             "create_ui_component",
+            "create_personal_component",
+            "redesign_interface",
             "apply_personal_patch",
             "rollback_personal_patch",
             "get_adaptation_history",

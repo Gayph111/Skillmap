@@ -5,6 +5,7 @@ import "./simplify.css";
 import "./learning.css";
 import "./didapt.css";
 import "./personal.css";
+import "./personal-workspace.css";
 import "./research.css";
 import "katex/dist/katex.min.css";
 export const metadata: Metadata = {

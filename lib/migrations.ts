@@ -163,4 +163,9 @@ export async function migrate(db: DB, postgres: boolean) {
       [12, Date.now()],
     );
   }
+  if (!(await db.get("SELECT version FROM schema_migrations WHERE version=13"))) {
+    for (const sql of readFileSync(path.join(process.cwd(), "db/migrations/013-personal-components.sql"), "utf8").split(";").filter(s=>s.trim()))
+      await db.run(sql);
+    await db.run("INSERT INTO schema_migrations(version,applied_at) VALUES(?,?)", [13,Date.now()]);
+  }
 }

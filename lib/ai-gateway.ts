@@ -56,6 +56,9 @@ export function sanitizeAIInput(value: unknown): any {
   return value;
 }
 export function outputTokenLimit(role: string) {
+  if (role === "personal_component") return 10000;
+  if (role === "personal_design") return 7000;
+  if (role === "personal_component_review") return 2500;
   if (role === "diagnostic") return 6500;
   if (role === "diagnostic_review") return 2000;
   if (["concept_registry", "concept_registry_repair", "consistency_repair"].includes(role))

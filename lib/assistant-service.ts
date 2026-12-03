@@ -90,21 +90,7 @@ export async function assistantChat(db: DB, userId: string, input: unknown) {
         id: randomUUID(),
         role: "assistant",
         content:
-          "Я могу объяснить тему с учётом переписки и выполнить действия через DidApt. В открытом уроке напишите «Покажи схему»: появятся блоки со связями и пояснениями. Или попросите «Создай мини-игру по теме урока» — подготовлю личный интерактивный компонент с собственной логикой, предпросмотром и отдельным контрольным заданием. Его можно добавить в урок или выключить. Схемы и игры сохраняются в аккаунте. Также можно изменить тему, размер текста и навигацию, показать ошибки или начать новый курс через диагностику. Автоматические предложения по результатам практики включаются отдельно в «Прогрессе». Версии личного дизайна доступны в центре DidApt.",
-        provider: "platform-registry",
-        actions: [],
-        created_at: Date.now(),
-      };
-    else if (
-      /измени|поменяй|настрой|перенеси|создай|сгенерируй|добавь|убери|увеличь|сделай/i.test(
-        a.message,
-      )
-    )
-      reply = {
-        id: randomUUID(),
-        role: "assistant",
-        content:
-          "Не удалось подобрать инструмент для этого действия. Я могу показать схему текущего урока, изменить тему, палитру, текст и навигацию, подготовить виджет прогресса, открыть диагностику нового курса или создать персональный тренажёр. Уточните, какой результат хотите получить.",
+          "Я объясняю материал и передаю ваши команды движку DidApt. Он меняет оформление всего сайта, в том числе Liquid Glass, создаёт личные боковые панели и инструменты: TypeScript Playground с проверкой типов и запуском кода, заметки, калькуляторы, планировщики и другие компоненты. Отдельно можно заказать учебную игру, симуляцию или схему. Изменения и черновики сохраняются только в вашем аккаунте. Можно сказать обычными словами, например: «Измени оформление на Liquid Glass» или «Добавь слева редактор TypeScript». Оформление можно отменить, инструменты — переместить или скрыть.",
         provider: "platform-registry",
         actions: [],
         created_at: Date.now(),
@@ -136,7 +122,7 @@ export async function assistantChat(db: DB, userId: string, input: unknown) {
           .slice(-12)
           .map((m) => ({ role: m.role, content: m.content })),
         constraints:
-          "No tools executed in this reply. Never claim any site change, course creation or exercise creation. Explain how to request a supported action if needed.",
+          "No tools executed in this reply. Never claim a change was applied. DidApt is the executor, mentor only explains and requests actions. If the requested action needs clarification, ask one concrete question about the missing target or result; do not make the user rewrite a magic prompt or list a narrow menu of games. Do not invent restrictions absent from platform facts.",
       });
       reply = {
         id: randomUUID(),

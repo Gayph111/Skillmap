@@ -1,4 +1,6 @@
 "use client";
+import { createPortal } from "react-dom";
+import { api } from "./ui";
 import { useEffect } from "react";
 import type { Row } from "@/lib/types";
 export function notifyPersonalChange() {
@@ -21,8 +23,75 @@ export function PersonalRuntime({ state }: { state?: Row }) {
     root.dataset.personalFocus = String(c.focus);
     root.dataset.density = c.density;
     root.dataset.interactivePreferred = String(c.interactivePreferred);
+    const design = c.design;
+    root.dataset.personalDesign = String(!!design);
+    const properties = [
+      "--bg",
+      "--surface",
+      "--text",
+      "--muted",
+      "--forest",
+      "--accent",
+      "--border",
+      "--mint",
+      "--soft",
+      "--personal-on-primary",
+      "--personal-radius",
+      "--personal-blur",
+      "--personal-width",
+      "--personal-font",
+    ];
+    if (design) {
+      const values = [
+        design.background,
+        design.surface +
+          Math.round(design.surfaceOpacity * 255)
+            .toString(16)
+            .padStart(2, "0"),
+        design.text,
+        design.muted,
+        design.primary,
+        design.accent,
+        design.border,
+        design.accent + "22",
+        design.surface + "88",
+        design.onPrimary,
+        design.radius + "px",
+        design.blur + "px",
+        design.contentWidth + "px",
+        design.fontFamily === "mono"
+          ? "ui-monospace,Consolas,monospace"
+          : design.fontFamily === "serif"
+            ? "Georgia,serif"
+            : "Inter,system-ui,Segoe UI,sans-serif",
+      ];
+      properties.forEach((key, i) => root.style.setProperty(key, values[i]));
+    } else properties.forEach((key) => root.style.removeProperty(key));
+    return () => {
+      properties.forEach((key) => root.style.removeProperty(key));
+      delete root.dataset.personalDesign;
+    };
   }, [state]);
-  return null;
+  return (
+    <>
+      {state?.config.design && <style>{state.config.design.css}</style>}
+      {state?.config.design &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <button
+            className="personal-recovery"
+            onClick={() =>
+              void api("personal-ui", { action: "rollback" }).then(
+                notifyPersonalChange,
+              )
+            }
+          >
+            Вернуть оформление
+          </button>,
+          document.body,
+        )}
+    </>
+  );
 }
 export function RealProgressChart({
   points,

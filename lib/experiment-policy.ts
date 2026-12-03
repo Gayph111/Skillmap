@@ -97,6 +97,7 @@ export async function enforceExperimentPolicy(
     assistant: "strategyEngine",
     tutor: "strategyEngine",
     "personal-ui": "dynamicUI",
+    "personal-components": "dynamicUI",
   };
   if (required[key] && !flags[required[key]])
     throw new HttpError(403, "Эта функция отключена протоколом группы.");
@@ -117,6 +118,7 @@ export async function enforceExperimentPolicy(
       "assistant",
       "tutor",
       "personal-ui",
+      "personal-components",
     ].includes(key)
   )
     throw new HttpError(403, "Действие недоступно во время эксперимента.");

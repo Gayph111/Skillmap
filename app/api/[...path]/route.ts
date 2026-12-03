@@ -46,6 +46,7 @@ import {
   redeemDeviceCode,
 } from "@/lib/personal-api";
 import { assistantChat, assistantHistory } from "@/lib/assistant-service";
+import {personalComponents,personalComponentRender,personalComponentPost,compilePersonalPlayground} from "@/lib/personal-components";
 import { artifactsView, artifactHTML, artifactPost } from "@/lib/artifact-api";
 import { NextResponse } from "next/server";
 import { randomUUID } from "node:crypto";
@@ -348,6 +349,10 @@ async function getRoute(request: Request, context: Context) {
           [user.id],
         ),
       });
+    if(p[0]==="personal-components") {
+      if(p[1]&&p[2]==="render")return respond(await personalComponentRender(db,user.id,z.string().uuid().parse(p[1])));
+      return respond(await personalComponents(db,user.id,new URL(request.url).searchParams.get("course")||undefined));
+    }
     if (p[0] === "artifacts") {
       if (p[1] && p[2] === "render")
         return new Response(
@@ -738,6 +743,10 @@ async function postRoute(request: Request, context: Context) {
       );
     }
     rateLimit(`user:${user.id}`, 80);
+    if(p[0]==="personal-components") {
+      if(p[1]&&p[2]==="compile")return respond(await compilePersonalPlayground(db,user.id,z.string().uuid().parse(p[1]),input));
+      return respond(await personalComponentPost(db,user.id,input));
+    }
     if (p[0] === "artifacts" && p[1])
       return respond(
         await artifactPost(db, user.id, z.string().uuid().parse(p[1]), input),

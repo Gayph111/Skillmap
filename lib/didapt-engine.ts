@@ -34,6 +34,7 @@ import {
 } from "./didapt-runtime";
 import { equationOf } from "./didapt-spec";
 import { aiWithFallback, aiProvider } from "./ai";
+import { createPersonalComponent, redesignPersonalInterface, personalComponents } from "./personal-components";
 export const toolNames = [
   "get_user_learning_profile",
   "get_learning_profile",
@@ -53,6 +54,8 @@ export const toolNames = [
   "update_theme",
   "update_layout",
   "create_ui_component",
+  "create_personal_component",
+  "redesign_interface",
   "apply_personal_patch",
   "rollback_personal_patch",
   "get_adaptation_history",
@@ -129,7 +132,7 @@ export const platformFacts = {
   name: "SkillMap AI",
   engine:
     "DidApt: учебный профиль, проверенные попытки, предложения адаптации, утверждённые источники, проверяемые React-тренажёры",
-  ui: "Персональные тема, палитра, навигация, размер текста, режим сосредоточенности, виджеты и версии. Изменения хранятся на сервере и применяются только владельцу.",
+  ui: "DidApt создаёт персональное оформление всего сайта, включая Liquid Glass, цвета, типографику, геометрию и адаптивные CSS. Добавляет рабочие инструменты в левую/правую панель, под контент или на главную: редактор TypeScript с настоящей проверкой типов и изолированным запуском, а также генерируемые блоки с собственной логикой. Наставник передаёт запрос; исполнение и сохранение выполняет DidApt только для владельца. Есть версии, скрытие и отмена.",
   capabilities: toolNames,
   limits: [
     "Новый курс требует уточнения цели, диагностики и подтверждения программы.",
@@ -151,6 +154,7 @@ export const DidaptEngine = {
     return {
       platform: platformFacts,
       ui: await personalUI(db, userId),
+      components: await personalComponents(db,userId,courseId),
       course: course
         ? {
             id: course.id,
@@ -196,7 +200,7 @@ export const DidaptEngine = {
     const op = operationSchema.parse(operation);
     const needed =
       op.tool.includes("patch") ||
-      ["update_theme", "update_layout", "create_ui_component"].includes(op.tool)
+      ["update_theme", "update_layout", "create_ui_component", "create_personal_component", "redesign_interface"].includes(op.tool)
         ? "dynamicUI"
         : op.tool === "generate_minigame" || op.tool === "generate_simulation"
           ? "generatedMinigames"
@@ -224,6 +228,14 @@ export const DidaptEngine = {
       { started: true },
       0,
     );
+    if(op.tool==="redesign_interface") {
+      const state=await redesignPersonalInterface(db,userId,op.goal||context.request);
+      return {tool:op.tool,status:"applied",ui:state,summary:`DidApt применил оформление «${state.config.design?.name}» ко всему вашему интерфейсу. Оно сохранено только в вашем аккаунте; предыдущую версию можно вернуть.`};
+    }
+    if(op.tool==="create_personal_component" || (op.tool==="create_ui_component"&&!/график|прогресс/i.test(context.request))) {
+      const component=await createPersonalComponent(db,userId,context.request,{courseId:context.courseId,lessonId:context.lessonId,title:op.title});
+      return {tool:op.tool,status:"applied",component,summary:`DidApt ${component.canRollback?"обновил":"добавил"} «${component.title}» ${component.placement==="left"?"слева от контента":component.placement==="right"?"справа от контента":component.placement==="dashboard"?"на главной странице":"под основным контентом"}. Инструмент и его данные сохраняются только в вашем аккаунте.`};
+    }
     if (
       ["update_theme", "update_layout", "apply_personal_patch"].includes(
         op.tool,
@@ -488,9 +500,18 @@ export function localIntent(
     /схем|дидапт|didapt/.test(m)
   )
     return { operations: [] };
+  const directAction = /созда(?:й|ть)|сдела(?:й|ть)|добав(?:ь|ить)|измени|поменяй|настрой|перенеси|переделай|обнови|исправь|поставь|закинь|хочу|нужен|нужна|сгенерируй|redesign|add|create/i.test(m);
+  const personalTool = /плейграунд|playground|редактор.{0,30}(?:код|typescript|javascript)|(?:боков|личн|персональн|ui[ -])[^.!?]{0,60}(?:компонент|виджет|инструмент)|виджет|компонент|таймер|калькулятор|чек.?лист|список дел|ежедневник|блокнот|таблиц.*план/i.test(m);
+  const redesign = /liquid.?glass|ликвид|стеклян|полностью.*(?:дизайн|оформлен|интерфейс)|(?:дизайн|оформлен).*полностью|неон|брутал|стиль.*(?:сайт|интерфейс)|(?:измени|переделай|поменяй|обнови).*(?:дизайн|оформлен)/i.test(m);
+  if(directAction && (personalTool || redesign)) {
+    const operations: z.infer<typeof planSchema>["operations"] = [];
+    if(redesign)operations.push({tool:"redesign_interface",goal:message.slice(0,500)});
+    if(personalTool&&!/создай мини.?игру|добавь мини.?игру/.test(m))operations.push({tool:"create_personal_component",goal:message.slice(0,500)});
+    if(operations.length)return {operations};
+  }
   if (
     /создай|сделай|добавь|сгенерируй|хочу|давай|построй/.test(m) &&
-    /мини.?игр|тренаж[её]р|симуляци|интерактивн.*виджет/.test(m)
+    /мини.?игр|тренаж[её]р|симуляци/.test(m)
   )
     return {
       operations: [{ tool: "generate_minigame", goal: message.slice(0, 500) }],
@@ -599,7 +620,7 @@ export async function assistantActions(
   let plan = localIntent(input.message);
   if (
     !plan &&
-    /сдел|созд|покаж|нуж|хоч|помог|использ|адапт|добав|убер|настро|верн|помен|перенес|сген|состав|постро|нагляд|визуал|дидапт|didapt|схем|тренаж|мини.?игр/i.test(
+    /измени|изменить|передел|оформлен|дизайн|интерфейс|убери|убрать|сдел|созд|покаж|нуж|хоч|помог|использ|адапт|добав|убер|настро|верн|помен|перенес|сген|состав|постро|нагляд|визуал|дидапт|didapt|схем|тренаж|мини.?игр|playground|redesign|create|add/i.test(
       input.message,
     ) &&
     aiProvider().name !== "demo"
@@ -616,6 +637,7 @@ export async function assistantActions(
         message: input.message,
         platform: platformFacts,
         currentUI: state.ui.config,
+        currentComponents: state.components.map(c=>({id:c.id,title:c.title,kind:c.kind,placement:c.placement})),
         lesson: state.lesson ? { title: state.lesson.title } : null,
         course: state.course,
         history: input.history?.slice(-8).map((m) => ({

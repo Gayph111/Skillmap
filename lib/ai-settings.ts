@@ -11,6 +11,9 @@ export function reasoningEffort(role: string): "low" | "medium" | "high" {
     return configured;
   return [
     "diagnostic_review",
+    "personal_design",
+    "personal_component",
+    "personal_component_review",
     "concept_registry",
     "concept_registry_repair",
     "consistency_review",

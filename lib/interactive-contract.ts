@@ -21,6 +21,8 @@ export const interactiveSchema = z
       .strict(),
   })
   .strict();
+export const interactiveStructureSchema = interactiveSchema.omit({ check: true });
+export type InteractiveStructure = z.infer<typeof interactiveStructureSchema>;
 export type InteractiveSource = z.infer<typeof interactiveSchema>;
 export const interactiveReviewSchema = z
   .object({

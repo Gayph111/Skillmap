@@ -1,4 +1,5 @@
 "use client";
+import { PersonalWorkspace } from "./personal-workspace";
 import { KnowledgeGraph } from "./knowledge-graph";
 import { CourseGlossary } from "./course-glossary";
 import { LessonPreparation } from "./generation-progress";
@@ -483,6 +484,7 @@ export default function Application() {
           </div>
         </header>
         <main className={"workspace route-" + route}>
+          <PersonalWorkspace courseId={course?.id} route={route}>
           {["course", "map", "assessment", "knowledge"].includes(route) &&
             !course && (
               <div className="empty-state-card">
@@ -627,6 +629,7 @@ export default function Application() {
               </a>
             </div>
           )}
+        </PersonalWorkspace>
         </main>
       </div>
       {palette && (

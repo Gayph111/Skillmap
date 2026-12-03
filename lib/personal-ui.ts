@@ -5,6 +5,7 @@ import type { DB } from "./db";
 import { json } from "./db";
 import { HttpError } from "./auth";
 import { featureAllowed } from "./experiment-policy";
+import { personalDesignSchema, validatePersonalDesign } from "./personal-design";
 export const widgetSchema = z
   .object({
     id: z.string().uuid(),
@@ -31,6 +32,7 @@ export const uiSchema = z
     density: z.enum(["comfortable", "minimal"]),
     interactivePreferred: z.boolean(),
     widgets: z.array(widgetSchema).max(6),
+    design: personalDesignSchema.nullable().default(null),
   })
   .strict();
 export type PersonalUI = z.infer<typeof uiSchema>;
@@ -43,6 +45,7 @@ export const defaultUI: PersonalUI = {
   density: "comfortable",
   interactivePreferred: false,
   widgets: [],
+  design: null,
 };
 export const uiPatchSchema = uiSchema.partial().strict();
 export async function personalUI(db: DB, userId: string) {
@@ -83,6 +86,9 @@ export async function changeUI(
         throw new HttpError(404, "Версия интерфейса не найдена.");
       config = uiSchema.parse(json(target.config));
     }
+    if(config.design)try{
+      config={...config,...validatePersonalDesign({design:config.design,theme:config.theme,navigation:config.navigation,density:config.density})};
+    }catch(e){throw new HttpError(400,e instanceof Error?e.message:"Некорректное оформление.");}
     await recordTrace(
       tx,
       "Personal Code Layer",
