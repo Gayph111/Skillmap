@@ -200,12 +200,10 @@ test("DidApt adds a private course-side playground, preserves code across reads 
     });
     assert.equal(rollback.placement, "left");
     assert.equal(rollback.state.code, saved.state.code);
-    const hidden = await personalComponentPost(f.db, "a", {
-      action: "configure",
-      id: c.id,
-      revision: rollback.revision,
-      active: false,
-    });
+    const operation=localIntent("Убери TypeScript Playground")!.operations[0];
+    assert.equal(operation.tool,"configure_personal_component");
+    const hiddenResult=await DidaptEngine.execute(f.db,"a",operation,{courseId:"python",request:"Убери TypeScript Playground"});
+    const hidden=hiddenResult.component!;
     await assert.rejects(personalComponentRender(f.db, "a", c.id), /скрыт/);
     assert.equal(hidden.active, false);
     assert.equal((await f.db.get("SELECT xp FROM users WHERE id='a'"))!.xp, 0);
