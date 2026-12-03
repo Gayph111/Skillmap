@@ -16,6 +16,8 @@ import {
   domainMapSchema,
   blueprintSchema,
   assessmentDesignSchema,
+  lessonAssessmentBatchSchema,
+  finalAssessmentSchema,
   curriculumReviewSchema,
   lessonMaterialSchema,
   validateBlueprint,
@@ -45,6 +47,7 @@ const finalReviewFailure =
 const invalidCurriculumStructure = "Структура программы не прошла проверку: ";
 const approvedCurriculumReviewOrdinal = 2199;
 const registryAttemptLimit = 6;
+const finalAssessmentRole = "curriculum_final_assessment";
 function canRetryCurriculumRefinement(job: Row) {
   return (
     job.kind === "curriculum" &&
@@ -168,10 +171,22 @@ export async function retryGenerationJob(db: DB, userId: string, id: string) {
       )
         throw new HttpError(409, "Сначала завершите другое создание курса.");
       const refine = canRetryCurriculumRefinement(job);
-      if (refine) await clearRefinementParts(tx, id);
+      const context =
+        refine && job.error_code === finalReviewFailure ? await contextFor(tx, job) : null;
+      const retryFinalAssessment = context && finalAssessmentOnly(context.finalReview);
+      if (retryFinalAssessment) {
+        await tx.run(
+          "UPDATE generation_steps SET role='curriculum_assessment' WHERE job_id=? AND ordinal=?",
+          [id, context.assessmentOrdinal],
+        );
+        await tx.run("DELETE FROM generation_steps WHERE job_id=? AND ordinal=?", [
+          id,
+          approvedCurriculumReviewOrdinal,
+        ]);
+      } else if (refine) await clearRefinementParts(tx, id);
       await tx.run(
         "UPDATE generation_jobs SET stage=?,status='pending',attempts=0,error_code=NULL,lease_token=NULL,lease_until=0,updated_at=? WHERE id=? AND user_id=?",
-        [refine ? 6 : job.stage, Date.now(), id, userId],
+        [refine && !retryFinalAssessment ? 6 : job.stage, Date.now(), id, userId],
       );
     }
     return generationJobView(tx, userId, id);
@@ -179,10 +194,11 @@ export async function retryGenerationJob(db: DB, userId: string, id: string) {
 }
 async function contextFor(db: DB, job: Row) {
   const steps = await db.all(
-      "SELECT ordinal,output,created_at FROM generation_steps WHERE job_id=? ORDER BY ordinal",
+      "SELECT ordinal,role,output,created_at FROM generation_steps WHERE job_id=? ORDER BY ordinal",
       [job.id],
     ),
     result = Object.fromEntries(steps.map((s) => [s.ordinal, json(s.output)])),
+    assessmentOrdinal = result[7] ? 7 : 4,
     input = normalizedCurriculumRequest(json(job.input)),
     finalReview = json(
       steps
@@ -197,11 +213,59 @@ async function contextFor(db: DB, job: Row) {
     intent: result[0],
     domain: result[2]?.domain || result[1],
     blueprint: result[6] || result[3],
-    assessment: normalizedAssessmentDesign(result[7] || result[4]),
+    assessment: normalizedAssessmentDesign(result[assessmentOrdinal]),
+    assessmentOrdinal,
+    finalAssessmentReady: steps.some(
+      (s) => s.ordinal === assessmentOrdinal && s.role === finalAssessmentRole,
+    ),
+    initialAssessmentReady: steps.some((s) => s.ordinal === 4 && s.role === finalAssessmentRole),
     expert: result[2]?.review,
     finalReview,
     critic: finalReview || result[5],
   };
+}
+function isFinalAssessmentIssue(issue: Row) {
+  return /^(?:assessment\.)?(?:finalAssessment|final-assessment)(?:$|\.|\[)/i.test(issue.target);
+}
+function finalAssessmentOnly(review: Row | null) {
+  const issues = (review?.issues || []).filter((i: Row) =>
+    ["critical", "major"].includes(i.severity),
+  );
+  return issues.length > 0 && issues.every(isFinalAssessmentIssue);
+}
+function finalAssessmentInput(
+  context: Awaited<ReturnType<typeof contextFor>>,
+  checks: z.infer<typeof lessonAssessmentBatchSchema>["lessons"],
+  repair?: unknown,
+) {
+  const checksByLesson = new Map(checks.map((check) => [check.lessonId, check]));
+  return {
+    goal: context.input.goal || context.intent.objective,
+    outcomes: context.intent.outcomes,
+    finalProject: context.blueprint.finalProject,
+    modules: context.blueprint.modules.map((m: Row) => ({
+      id: m.id,
+      title: m.title,
+      lessons: m.lessons.map((l: Row) => ({
+        id: l.id,
+        title: l.title,
+        objective: l.objective,
+        check: checksByLesson.get(l.id)?.independentCheck,
+      })),
+    })),
+    reviewIssues: context.critic?.issues?.filter(isFinalAssessmentIssue),
+    schema: z.toJSONSchema(finalAssessmentSchema),
+    repair,
+  };
+}
+async function generateFinalAssessment(input: Row) {
+  const result = await aiWithFallback(
+    finalAssessmentRole,
+    input,
+    true,
+    finalAssessmentSchema,
+  );
+  return finalAssessmentSchema.parse(parseModelJSON(result.content));
 }
 export function reviewBlocking(review: Row) {
   return (
@@ -314,7 +378,7 @@ export async function advanceGenerationJob(db: DB, userId: string, id: string) {
               [id, approvedCurriculumReviewOrdinal, reviewHash],
             );
           const previousCandidate = await db.get(
-            "SELECT candidate,issues FROM generation_candidates WHERE job_id=? AND stage=? ORDER BY created_at DESC LIMIT 1",
+            "SELECT role,candidate,issues FROM generation_candidates WHERE job_id=? AND stage=? ORDER BY created_at DESC LIMIT 1",
             [job.id, job.stage],
           );
           if (
@@ -327,6 +391,38 @@ export async function advanceGenerationJob(db: DB, userId: string, id: string) {
               instruction:
                 "Repair the JSON schema issues; preserve the confirmed goal, correct IDs and facts. Return only the required schema.",
             };
+          if (
+            job.stage === 8 && input.structuralIssues?.passed &&
+            context.assessment && !context.finalAssessmentReady
+          ) {
+            role = finalAssessmentRole;
+            input = finalAssessmentInput(
+              context,
+              context.assessment.lessons,
+              previousCandidate?.role === role ? input.repair : undefined,
+            );
+            const assessment = {
+              ...context.assessment,
+              finalAssessment: await generateFinalAssessment(input),
+            };
+            await db.tx(async (tx) => {
+              const current = await lockJob(tx, id, userId);
+              if (current?.lease_token !== token || current.status !== "running")
+                throw new HttpError(409, "Сохранённый этап уже изменён.");
+              await tx.run(
+                "INSERT INTO generation_steps(id,job_id,ordinal,role,input_hash,output,status,duration_ms,created_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(job_id,ordinal) DO UPDATE SET role=excluded.role,input_hash=excluded.input_hash,output=excluded.output,status=excluded.status,duration_ms=excluded.duration_ms,created_at=excluded.created_at",
+                [
+                  randomUUID(), id, context.assessmentOrdinal, role, digest(input),
+                  JSON.stringify(assessment), "completed", Date.now() - start, Date.now(),
+                ],
+              );
+              await tx.run(
+                "UPDATE generation_jobs SET status='pending',lease_token=NULL,lease_until=0,attempts=0,error_code=NULL,updated_at=? WHERE id=?",
+                [Date.now(), id],
+              );
+            });
+            return generationJobView(db, userId, id);
+          }
           const skipRefine =
               job.stage === 6 &&
               input.structuralIssues?.passed &&
@@ -334,6 +430,7 @@ export async function advanceGenerationJob(db: DB, userId: string, id: string) {
               !reviewBlocking(context.critic),
             skipAssessment =
               job.stage === 7 &&
+              context.initialAssessmentReady &&
               !context.finalReview &&
               (!context.critic || !reviewBlocking(context.critic)) &&
               context.steps[6] &&
@@ -343,8 +440,10 @@ export async function advanceGenerationJob(db: DB, userId: string, id: string) {
           else if (skipRefine) {
             output = context.steps[3];
             stepStatus = "skipped";
-          } else if (skipAssessment) output = context.steps[4];
-          else if (job.stage === 4 || job.stage === 7) {
+          } else if (skipAssessment) {
+            role = finalAssessmentRole;
+            output = context.steps[4];
+          } else if (job.stage === 4 || job.stage === 7) {
             const baseOrdinal = 1000 + job.stage * 100,
               allLessons = context.blueprint.modules.flatMap(
                 (m: Row) => m.lessons,
@@ -360,7 +459,7 @@ export async function advanceGenerationJob(db: DB, userId: string, id: string) {
                 saved.length * chunkSize,
                 (saved.length + 1) * chunkSize,
               );
-              const repair = input.repair;
+              const repair = previousCandidate?.role === role ? input.repair : undefined;
               const lessonIds = new Set(allLessons.map((l: Row) => l.id));
               const selectedIds = new Set(selected.map((l: Row) => l.id));
               const previousAssessment =
@@ -374,27 +473,27 @@ export async function advanceGenerationJob(db: DB, userId: string, id: string) {
                   lessons: previousAssessment.lessons.filter((l: Row) =>
                     selectedIds.has(l.lessonId),
                   ),
-                  finalAssessment: previousAssessment.finalAssessment,
                 },
                 reviewIssues:
                   job.stage === 7
                     ? context.critic?.issues?.filter(
                         (issue: Row) =>
-                          !lessonIds.has(issue.target) || selectedIds.has(issue.target),
+                          !isFinalAssessmentIssue(issue) &&
+                          (!lessonIds.has(issue.target) || selectedIds.has(issue.target)),
                       )
                     : undefined,
-                schema: z.toJSONSchema(assessmentDesignSchema),
+                schema: z.toJSONSchema(lessonAssessmentBatchSchema),
                 instruction:
-                  "Use the supplied review issues to correct the previous assessment where applicable. Keep valid checks. Return checks ONLY for these lesson IDs. Exactly ONE concise rubric criterion per lesson (under 60 characters), independentCheck under 90 characters. Keep final assessment global to the course outcomes.",
+                  "Use the supplied review issues to correct the previous lesson checks where applicable. Keep valid checks. Return checks ONLY for these lesson IDs. Exactly ONE concise rubric criterion per lesson (under 60 characters), independentCheck under 90 characters.",
               };
-              const chunk = assessmentDesignSchema.parse(
+              const chunk = lessonAssessmentBatchSchema.parse(
                 parseModelJSON(
                   (
                     await aiWithFallback(
                       role,
                       input,
                       true,
-                      assessmentDesignSchema,
+                      lessonAssessmentBatchSchema,
                     )
                   ).content,
                 ),
@@ -432,11 +531,10 @@ export async function advanceGenerationJob(db: DB, userId: string, id: string) {
                     Date.now(),
                   ],
                 );
-                if (saved.length + 1 < total)
-                  await tx.run(
-                    "UPDATE generation_jobs SET status='pending',lease_token=NULL,lease_until=0,attempts=0,error_code=NULL,updated_at=? WHERE id=? AND lease_token=?",
-                    [Date.now(), id, token],
-                  );
+                await tx.run(
+                  "UPDATE generation_jobs SET status='pending',lease_token=NULL,lease_until=0,attempts=0,error_code=NULL,updated_at=? WHERE id=? AND lease_token=?",
+                  [Date.now(), id, token],
+                );
                 await recordTrace(
                   tx,
                   "Curriculum Engine",
@@ -447,18 +545,18 @@ export async function advanceGenerationJob(db: DB, userId: string, id: string) {
                   Date.now() - start,
                 );
               });
-              saved.push({
-                ordinal: baseOrdinal + saved.length,
-                output: JSON.stringify(chunk),
-              });
-              if (saved.length < total)
-                return generationJobView(db, userId, id);
+              return generationJobView(db, userId, id);
             }
-            const parts = saved.map((s) => json(s.output));
-            output = assessmentDesignSchema.parse({
-              lessons: parts.flatMap((p) => p.lessons),
-              finalAssessment: parts[0].finalAssessment,
+            const { lessons } = lessonAssessmentBatchSchema.parse({
+              lessons: saved.flatMap((s) => json(s.output).lessons),
             });
+            role = finalAssessmentRole;
+            input = finalAssessmentInput(
+              context,
+              lessons,
+              previousCandidate?.role === role ? input.repair : undefined,
+            );
+            output = { lessons, finalAssessment: await generateFinalAssessment(input) };
           } else
             output = stage[1].parse(
               parseModelJSON(
@@ -809,7 +907,7 @@ export async function advanceGenerationJob(db: DB, userId: string, id: string) {
           if (current?.lease_token !== token || current.status !== "running")
             throw new HttpError(409, "Сохранённый этап уже изменён.");
           await tx.run(
-            "INSERT INTO generation_steps(id,job_id,ordinal,role,input_hash,output,status,duration_ms,created_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(job_id,ordinal) DO UPDATE SET input_hash=excluded.input_hash,output=excluded.output,status=excluded.status,duration_ms=excluded.duration_ms,created_at=excluded.created_at",
+            "INSERT INTO generation_steps(id,job_id,ordinal,role,input_hash,output,status,duration_ms,created_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(job_id,ordinal) DO UPDATE SET role=excluded.role,input_hash=excluded.input_hash,output=excluded.output,status=excluded.status,duration_ms=excluded.duration_ms,created_at=excluded.created_at",
             [
               randomUUID(),
               id,

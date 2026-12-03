@@ -140,7 +140,9 @@ export async function throughAIGateway<
           null;
       const cacheable =
           jsonMode &&
-          !["assistant", "evaluator", "research_report", "concept_registry"].includes(role) &&
+          ![
+            "assistant", "evaluator", "research_report", "concept_registry", "curriculum_final_assessment",
+          ].includes(role) &&
           !(role === "consistency_review" && safe?.kind === "registry"),
         cacheKey = createHash("sha256")
           .update(

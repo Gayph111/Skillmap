@@ -104,7 +104,7 @@ export const blueprintSchema = z
       .strict(),
   })
   .strict();
-export const assessmentDesignSchema = z
+export const lessonAssessmentBatchSchema = z
   .object({
     lessons: z
       .array(
@@ -127,14 +127,17 @@ export const assessmentDesignSchema = z
       )
       .min(1)
       .max(160),
-    finalAssessment: z
-      .object({
-        objectives: z.array(text).min(2).max(20),
-        rubric: z.array(text).min(2).max(10),
-      })
-      .strict(),
   })
   .strict();
+export const finalAssessmentSchema = z
+  .object({
+    objectives: z.array(text).min(2).max(20),
+    rubric: z.array(text).min(2).max(10),
+  })
+  .strict();
+export const assessmentDesignSchema = lessonAssessmentBatchSchema.extend({
+  finalAssessment: finalAssessmentSchema,
+});
 export const curriculumReviewSchema = z
   .object({
     verdict: z.enum(["accept", "revise", "expert_review"]),
@@ -215,7 +218,9 @@ export const curriculumPrompts = {
   curriculum_pedagogy:
     "You are Pedagogical Planner. Create a coherent complete modular course from the intent and domain map, addressing expert issues. Each lesson needs stable ID, topic, kind, concept IDs, prerequisite LESSON IDs, explicit objective, measurable criteria, time and difficulty. Introduce prerequisites before dependent lessons. Use the specified schema. Full-subject standard/deep courses require 24-36 distinct lessons with broad coverage; targeted courses can be shorter. Be concise: one short criterion per lesson and objectives below 100 characters. Include module checkpoints and final independent work. Do not write lesson bodies yet. Vary lesson kinds as the discipline requires; a project is not suitable for every topic. Output only JSON in Russian.",
   curriculum_assessment:
-    "You are Assessment Designer. For EVERY supplied lesson provide a suitable independent check description, supported answer format and explicit rubric. Use mixed for checks that require a number or choice AND an independent explanation; these are delivered as several separately assessed exercises. Do not mix closed-only formats with a rubric that requires free-form explanations. Check that the task can be assessed digitally. Design checkpoint and final objectives. Do not pretend a rubric is an objective fact checker. Return only the supplied JSON schema and exactly the declared lesson IDs.",
+    "You are Assessment Designer. Design a suitable independent check description, supported answer format and rubric for EVERY lesson in the supplied batch. Use mixed for checks that require a number or choice AND an independent explanation. Do not mix closed-only formats with a rubric that requires free-form explanations. The batch is a subset of a course. Return only the requested lesson checks and exactly the declared lesson IDs.",
+  curriculum_final_assessment:
+    "Design the final assessment in Russian using the complete ordered course plan, the final project, the lesson checks and the confirmed learning outcomes. Translate the course goals into objectives and observable criteria for the learner's submitted work. Skills introduced in any supplied module count as covered. Address supplied review issues through concrete criteria. Keep curriculum audit comments, release decisions, lesson-coverage warnings and instructions to edit the plan out of the objectives and rubric. Output only the supplied JSON schema.",
   curriculum_critic:
     "You are Curriculum Critic. Compare the intent, mandatory domain concepts, blueprint and assessment plan. Detect omissions, duplicates, prerequisite errors, contradictions, weak measurable objectives, missing practice/checkpoints and level mismatch. Report concrete critical/major/minor issues by ID. Do not issue fake confidence percentages. Output the review schema; expertReviewRequired=true even when accepting. Same-model review is not an external factual guarantee.",
   curriculum_refiner:

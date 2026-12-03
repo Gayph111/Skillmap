@@ -782,28 +782,26 @@ test("Stage eight repairs plan order, resumes an exhausted assessment review, an
         const selected = new Set(data.lessons.map((l: { id: string }) => l.id));
         const checks = assessment.lessons.filter((a) => selected.has(a.lessonId));
         assert.deepEqual(data.previousAssessment.lessons, checks);
-        const hasReview = data.reviewIssues.some(
-          (i: { target: string }) => i.target === finalIssue.target,
+        assert.ok(!data.reviewIssues.some((i: { target: string }) => i.target === finalIssue.target));
+        const revise = repairAssessment && data.reviewIssues.some(
+          (i: { target: string }) => i.target === lessonIssue.target,
         );
-        if (hasReview)
-          assert.deepEqual(data.reviewIssues, selected.has(lessonIssue.target)
-            ? [finalIssue, lessonIssue]
-            : [finalIssue]);
-        const revise = hasReview && repairAssessment;
         return JSON.stringify({
-          ...assessment,
           lessons: checks.map((a) =>
             revise && a.lessonId === lessonIssue.target
               ? { ...a, rubric: ["Знак результата верен"] }
               : a,
           ),
-          finalAssessment: revise
-            ? {
-                ...assessment.finalAssessment,
-                rubric: [correctedCriterion, "Разность верна"],
-              }
-            : assessment.finalAssessment,
         });
+      }
+      if (role === "curriculum_final_assessment") {
+        assert.deepEqual(data.modules[0].lessons.map((l: { id: string }) => l.id), lessons.map((l) => l.id));
+        const revise = repairAssessment && data.reviewIssues.some(
+          (i: { target: string }) => i.target === finalIssue.target,
+        );
+        return JSON.stringify(revise
+          ? { ...assessment.finalAssessment, rubric: [correctedCriterion, "Разность верна"] }
+          : assessment.finalAssessment);
       }
       const output = await complete.call(this, role, data);
       if (role === "concept_registry") {
@@ -843,10 +841,12 @@ test("Stage eight repairs plan order, resumes an exhausted assessment review, an
     assert.equal(registryReviews, 0);
     assert.equal((await advanceGenerationJob(f.db, "a", job.id)).stage, 7);
     assert.equal((await advanceGenerationJob(f.db, "a", job.id)).stage, 7);
+    assert.equal((await advanceGenerationJob(f.db, "a", job.id)).stage, 7);
     assert.equal((await advanceGenerationJob(f.db, "a", job.id)).stage, 8);
     const secondRefinement = await advanceGenerationJob(f.db, "a", job.id);
     assert.equal(secondRefinement.status, "pending");
     assert.equal(secondRefinement.stage, 6);
+    assert.equal((await advanceGenerationJob(f.db, "a", job.id)).stage, 7);
     assert.equal((await advanceGenerationJob(f.db, "a", job.id)).stage, 7);
     assert.equal((await advanceGenerationJob(f.db, "a", job.id)).stage, 7);
     assert.equal((await advanceGenerationJob(f.db, "a", job.id)).stage, 8);
@@ -861,6 +861,7 @@ test("Stage eight repairs plan order, resumes an exhausted assessment review, an
     assert.equal(retried.status, "pending");
     assert.equal(retried.stage, 6);
     repairAssessment = true;
+    assert.equal((await advanceGenerationJob(f.db, "a", job.id)).stage, 7);
     assert.equal((await advanceGenerationJob(f.db, "a", job.id)).stage, 7);
     assert.equal((await advanceGenerationJob(f.db, "a", job.id)).stage, 7);
     assert.equal((await advanceGenerationJob(f.db, "a", job.id)).stage, 8);
@@ -900,6 +901,124 @@ test("Stage eight repairs plan order, resumes an exhausted assessment review, an
     assert.deepEqual(registry[0].related, ["concept-10"]);
     assert.deepEqual(registry[0].prerequisites, []);
     assert.equal(registry[0].firstLessonId, "lesson-0");
+  } finally {
+    DemoAIProvider.prototype.complete = complete;
+    f.close();
+  }
+});
+
+test("The final rubric uses all 30 lessons and replaces a saved first-batch rubric", async () => {
+  const f = await fixture();
+  const complete = DemoAIProvider.prototype.complete;
+  try {
+    const goal = "Основы TypeScript";
+    const objectives = ["Описать тип данных", "Реализовать учебный модуль"];
+    const criteria = ["Проверить структуру данных"];
+    const concepts = ["arrays", "objects", "modules"].map((id) => ({
+      id, title: id, description: "Прикладное понятие", band: "core",
+      prerequisites: [], related: [], difficulty: 0.3, criteria,
+    }));
+    const lessons = Array.from({ length: 30 }, (_, i) => ({
+      id: `l${String(i + 1).padStart(2, "0")}`,
+      title: `Практика TypeScript ${i + 1}`,
+      objective: i === 29 ? "Подключить итоговый модуль" : "Описать входные данные",
+      kind: "practice",
+      prerequisites: [],
+      concepts: [concepts[i % concepts.length].id],
+      criteria, minutes: 20, difficulty: 0.3,
+    }));
+    const blueprint = {
+      title: goal, description: "Вводный практический курс", domain: goal, estimatedHours: 10,
+      modules: Array.from({ length: 3 }, (_, i) => ({
+        id: `module-${i}`, title: `Раздел ${i + 1}`, objective: goal,
+        lessons: lessons.slice(i * 10, (i + 1) * 10),
+      })),
+      checkpoints: [{ afterModule: "module-2", objective: goal, concepts: ["modules"] }],
+      finalProject: { description: "Собрать типизированный проект", criteria },
+    };
+    const checks = lessons.map((l) => ({
+      lessonId: l.id, format: "code", independentCheck: l.objective, rubric: criteria,
+    }));
+    const stale = {
+      objectives,
+      rubric: ["Курс не готов, представлены только l01–l08", "Программа компилируется"],
+    };
+    const corrected = {
+      objectives,
+      rubric: ["Входные данные описаны типами", "Итоговый модуль подключён и работает"],
+    };
+    const issue = {
+      target: "assessment.finalAssessment.rubric[7]",
+      severity: "major",
+      message: "Уберите утверждение, что в плане только l01–l08.",
+    };
+    const intent = {
+      domain: goal, scope: goal, scopeType: "targeted", objective: goal,
+      startLevel: "Начальный", targetLevel: "Базовый", depth: "standard", audience: "Взрослые",
+      prerequisites: [], outcomes: objectives, estimatedHours: 10,
+    };
+    const domain = { domain: goal, boundaries: [goal], excluded: [], concepts };
+    let fullRequests = 0;
+    DemoAIProvider.prototype.complete = async function (role, data) {
+      if (role === "curriculum_final_assessment") {
+        fullRequests++;
+        const completePlan = data.modules.flatMap((m: { lessons: { id: string; check: string }[] }) => m.lessons);
+        assert.deepEqual(completePlan.map((l: { id: string }) => l.id), lessons.map((l) => l.id));
+        assert.equal(completePlan[29].check, "Подключить итоговый модуль");
+        assert.ok(!JSON.stringify(data).includes(stale.rubric[0]));
+        if (fullRequests === 2) assert.deepEqual(data.reviewIssues, [issue]);
+        return JSON.stringify(corrected);
+      }
+      if (role === "curriculum_verifier") {
+        assert.deepEqual(data.assessment.finalAssessment, corrected);
+        return JSON.stringify({ verdict: "accept", issues: [], summary: "Проверено", expertReviewRequired: true });
+      }
+      throw new Error(`Unexpected generation: ${role}`);
+    };
+    for (const stage of [4, 8]) {
+      const user = stage === 4 ? "a" : "b";
+      const job = await createGenerationJob(f.db, user, "curriculum", { goal });
+      const save = (ordinal: number, output: unknown, role = "fixture") => f.db.run(
+        "INSERT INTO generation_steps(id,job_id,ordinal,role,input_hash,output,status,duration_ms,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+        [`${job.id}-${ordinal}`, job.id, ordinal, role, "fixture", JSON.stringify(output), "completed", 0, Date.now()],
+      );
+      await save(0, intent);
+      await save(1, domain);
+      await save(3, blueprint);
+      if (stage === 4) {
+        for (let offset = 0; offset < checks.length; offset += 8)
+          await save(1400 + offset / 8, {
+            lessons: checks.slice(offset, offset + 8), finalAssessment: stale,
+          });
+        await f.db.run("UPDATE generation_jobs SET stage=4 WHERE id=?", [job.id]);
+      } else {
+        await save(6, blueprint);
+        await save(7, { lessons: checks, finalAssessment: stale });
+        await save(952, { verdict: "revise", issues: [issue], summary: "Исправить рубрику" });
+        await f.db.run("UPDATE generation_jobs SET stage=8,status='failed',error_code=? WHERE id=?", [
+          "Остались существенные замечания после двух проходов исправления. Требуется предметная проверка.",
+          job.id,
+        ]);
+        assert.equal((await retryGenerationJob(f.db, user, job.id)).stage, 8);
+      }
+      const updated = await advanceGenerationJob(f.db, user, job.id);
+      assert.equal(updated.stage, stage === 4 ? 5 : 8);
+      const saved = await f.db.get(
+        "SELECT role,output FROM generation_steps WHERE job_id=? AND ordinal=?",
+        [job.id, stage === 4 ? 4 : 7],
+      );
+      assert.equal(saved?.role, "curriculum_final_assessment");
+      const result = JSON.parse(saved?.output);
+      assert.deepEqual(result.finalAssessment, corrected);
+      assert.deepEqual(result.lessons, checks);
+      if (stage === 8) {
+        const verified = await advanceGenerationJob(f.db, user, job.id);
+        assert.equal(verified.status, "pending");
+        assert.equal(verified.stage, 8);
+        assert.equal(verified.errorCode, null);
+      }
+    }
+    assert.equal(fullRequests, 2);
   } finally {
     DemoAIProvider.prototype.complete = complete;
     f.close();
