@@ -212,7 +212,7 @@ export async function buildRegistry(
           ...input,
           feedback,
           previousCandidate: candidate,
-          requestTimeoutMs: remaining(),
+          requestTimeoutMs: remaining(180000),
         },
         registrySchema,
       ),
