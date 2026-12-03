@@ -907,6 +907,9 @@ function LessonPage({
 }) {
   const [loaded, setLoaded] = useState<Row | null>(null),
     [error, setError] = useState(""),
+    [preparationMessage, setPreparationMessage] = useState(
+      "Подготавливаем понятия и проверяем задания урока…",
+    ),
     [busy, setBusy] = useState(false),
     [focus, setFocus] = useState(false),
     [outline, setOutline] = useState(false),
@@ -935,7 +938,7 @@ function LessonPage({
   }, [reloadArtifacts]);
   useEffect(() => {
     if (!lessonId) return;
-    api("lessons/" + lessonId)
+    api("lessons/" + lessonId, undefined, setPreparationMessage)
       .then((d) => {
         setLoaded(d);
         setExercise(d.lesson.exercises[0]);
@@ -1070,7 +1073,7 @@ function LessonPage({
   if (!loaded || !exercise)
     return (
       <div className="page-loading">
-        <span className="spinner" /> Загружаем урок…
+        <span className="spinner" /> {preparationMessage}
       </div>
     );
   const c = loaded.course as Course,

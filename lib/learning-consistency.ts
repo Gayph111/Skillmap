@@ -67,6 +67,22 @@ export function registryErrors(concepts: CourseConcept[], lessons: Row[]) {
   for (const id of map.keys()) visit(id);
   return [...new Set(issues)];
 }
+export function plannedConcepts<
+  T extends { id: string; prerequisites: string[]; related: string[] },
+>(concepts: T[], lessons: { concepts: string[] }[]) {
+  const ids = new Set(lessons.flatMap((l) => l.concepts));
+  return concepts
+    .filter((c) => ids.has(c.id))
+    .map((c) => {
+      if (c.prerequisites.some((id) => !ids.has(id)))
+        throw new HttpError(
+          422,
+          "В программе отсутствует урок обязательного предварительного понятия: " +
+            c.id,
+        );
+      return { ...c, related: c.related.filter((id) => ids.has(id)) };
+    });
+}
 export async function conceptsFor(db: DB, courseId: string) {
   return (
     await db.all(
@@ -202,7 +218,7 @@ export async function buildRegistry(
       ),
     );
     candidate = output;
-    const lessons = input.lessons as Row[];
+    const lessons = (input.allLessons || input.lessons) as Row[];
     const errors = registryErrors(
       [
         ...((input.existingConcepts || []) as CourseConcept[]),
@@ -226,6 +242,7 @@ export async function buildRegistry(
         {
           kind: "registry",
           registry: output,
+          existingConcepts: input.existingConcepts || [],
           lessonPlan: lessons,
           domain: input.domain,
           requestTimeoutMs: remaining(45000),
@@ -263,6 +280,7 @@ export async function ensureCourseConcepts(
   db: DB,
   userId: string,
   courseId: string,
+  maxNewParts = process.env.AI_PROVIDER === "demo" ? Infinity : 1,
 ) {
   const concepts = await conceptsFor(db, courseId);
   if (concepts.length) return concepts;
@@ -284,26 +302,105 @@ export async function ensureCourseConcepts(
           [courseId],
         ),
         domain = json(version?.blueprint).domain;
-      const selectedConcepts = domain?.concepts;
+      const selectedConcepts = domain?.concepts
+        ? plannedConcepts(
+            domain.concepts,
+            lessons.map((l) => ({
+              concepts: json(l.blueprint).concepts || [],
+            })),
+          )
+        : undefined;
       if (!selectedConcepts && !lessons.some((l) => l.content.trim()))
         throw new HttpError(
           409,
           "У программы пока нет карты понятий и материала.",
         );
-      const result = await buildRegistry(db, userId, {
-        course,
-        domain,
-        selectedConcepts,
-        lessons: lessons.map((l) => ({
-          ...l,
-          concepts: json(l.blueprint).concepts,
-          objective: json(l.blueprint).objective,
-          content: l.content.slice(0, 7000),
-        })),
-        instruction:
-          "Build from the existing curriculum domain when supplied; otherwise extract the complete registry from actual source lessons. Avoid future prerequisites.",
-      });
+      const sourceLessons = lessons.map((l) => ({
+        ...l,
+        concepts: json(l.blueprint).concepts,
+        objective: json(l.blueprint).objective,
+        content: l.content.slice(0, 7000),
+      }));
+      const metadata = lessons.map((l) => ({
+        id: l.id,
+        title: l.title,
+        position: l.position,
+        concepts: json(l.blueprint).concepts,
+        objective: json(l.blueprint).objective,
+      }));
+      const seeds: CourseConcept[] = (selectedConcepts || []).map((c: Row) => ({
+        id: c.id,
+        title: c.title,
+        aliases: [],
+        definition: c.description,
+        simpleExplanation: c.description,
+        example: "Пример будет проверен при обработке этой части.",
+        prerequisites: c.prerequisites,
+        related: c.related,
+        firstLessonId: metadata.find((l) => l.concepts?.includes(c.id))!.id,
+        criteria: c.criteria,
+        difficulty: c.difficulty,
+      }));
+      const size = selectedConcepts ? 8 : 2;
+      const count = Math.ceil(
+        (selectedConcepts?.length || lessons.length) / size,
+      );
+      const result: CourseConcept[] = [];
+      let generated = 0;
+      for (let part = 0; part < count; part++) {
+        const selected = selectedConcepts?.slice(
+          part * size,
+          (part + 1) * size,
+        );
+        const scopedLessons = selected
+          ? sourceLessons
+          : sourceLessons.slice(part * size, (part + 1) * size);
+        const input = {
+          course,
+          domain: selected ? domain : undefined,
+          selectedConcepts: selected,
+          existingConcepts: [
+            ...result,
+            ...seeds.filter(
+              (c) =>
+                !result.some((r) => r.id === c.id) &&
+                !selected?.some((r: Row) => r.id === c.id),
+            ),
+          ],
+          lessons: scopedLessons,
+          allLessons: metadata,
+          instruction:
+            "Extract ONLY the concepts introduced in the supplied lesson content/current selectedConcepts. Reuse earlier concept IDs from existingConcepts without returning duplicates. Define newly needed terms simply with a worked example. Other lesson metadata is for placement only. Do not invent future content. Return only this part of the registry.",
+        };
+        const cached = await db.get(
+          "SELECT candidate FROM lce_checks WHERE target_id=? AND kind='registry' AND source_hash=? AND status IN ('passed','repaired') ORDER BY created_at DESC LIMIT 1",
+          [courseId, lceHash(input)],
+        );
+        if (cached) {
+          result.push(...registrySchema.parse(json(cached.candidate)).concepts);
+          continue;
+        }
+        if (generated >= maxNewParts)
+          throw new HttpError(
+            425,
+            `Подготавливаем словарь курса: ${part} из ${count} частей проверено. Продолжаем автоматически…`,
+          );
+        const next = await buildRegistry(db, userId, input);
+        result.push(...next);
+        generated++;
+      }
+      const errors = registryErrors(result, lessons);
+      if (errors.length)
+        throw new HttpError(
+          422,
+          "Реестр требует исправления зависимостей: " + errors.join(" "),
+        );
       await db.tx((tx) => saveConcepts(tx, courseId, result));
+      if (generated && process.env.AI_PROVIDER !== "demo")
+        throw new HttpError(
+          425,
+          "Словарь курса проверен. Продолжаем подготовку урока…",
+        );
     })();
     registries.set(courseId, work);
     work.finally(() => registries.delete(courseId)).catch(() => {});

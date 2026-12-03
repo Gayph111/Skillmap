@@ -30,6 +30,7 @@ import {
   persistAlignment,
   lceHash,
   conceptEvent,
+  plannedConcepts,
 } from "./learning-consistency";
 import type { CourseConcept, ConsistencyBundle } from "./lce-contracts";
 const digest = (value: unknown) =>
@@ -547,7 +548,8 @@ export async function advanceGenerationJob(db: DB, userId: string, id: string) {
             const lessons = blueprint.modules
               .flatMap((m) => m.lessons)
               .map((l, position) => ({ ...l, position }));
-            const seeds: CourseConcept[] = domain.concepts.map((c) => ({
+            const registryConcepts = plannedConcepts(domain.concepts, lessons);
+            const seeds: CourseConcept[] = registryConcepts.map((c) => ({
               id: c.id,
               title: c.title,
               aliases: [],
@@ -565,9 +567,9 @@ export async function advanceGenerationJob(db: DB, userId: string, id: string) {
               [job.id],
             );
             const size = 10,
-              total = Math.ceil(domain.concepts.length / size);
+              total = Math.ceil(registryConcepts.length / size);
             if (chunks.length < total) {
-              const selected = domain.concepts.slice(
+              const selected = registryConcepts.slice(
                   chunks.length * size,
                   (chunks.length + 1) * size,
                 ),

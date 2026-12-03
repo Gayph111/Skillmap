@@ -1,3 +1,4 @@
+import { ensureCourseConcepts } from "../lib/learning-consistency";
 import { test } from "node:test";
 import { DemoAIProvider, rolePrompts } from "../lib/ai";
 import assert from "node:assert/strict";
@@ -47,6 +48,7 @@ process.env.DIDAPT_V2_ENABLED = "true";
 process.env.AI_PROVIDER = "demo";
 test("Validated generation is cached and obsolete zero-budget settings no longer block AI requests", async () => {
   const f = await fixture();
+  await ensureCourseConcepts(f.db, "a", "algebra");
   const fetchBefore = globalThis.fetch,
     keyBefore = process.env.AI_API_KEY;
   try {
@@ -385,6 +387,7 @@ test("Dismissal is persistent; disabling stops events, erase removes adaptive da
 });
 test("Invalid model JSON and network failure retry twice then retain checked authored material with generation log", async () => {
   const f = await fixture();
+  await ensureCourseConcepts(f.db, "a", "algebra");
   const oldFetch = globalThis.fetch;
   const oldKey = process.env.AI_API_KEY;
   try {

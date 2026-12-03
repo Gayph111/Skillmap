@@ -7,12 +7,14 @@ import { migrate } from "../lib/migrations";
 import { DemoAIProvider } from "../lib/ai";
 import {
   registryErrors,
+  plannedConcepts,
   alignmentErrors,
   saveConcepts,
   conceptEvent,
   prepareExerciseGate,
   acknowledgeBridge,
   ensureLessonConsistency,
+  ensureCourseConcepts,
   repairAndReview,
   glossaryView,
   lceHash,
@@ -536,4 +538,69 @@ test("Deleting a review actor retains shared verified material without sharing l
   } finally {
     f.close();
   }
+});
+
+test("A legacy registry resumes checked parts across requests and never exposes a partial graph", async () => {
+  const f = await fixture();
+  try {
+    await f.db.run("DELETE FROM course_concepts WHERE course_id='course'");
+    for (let i = 2; i < 4; i++) {
+      await f.db.run(
+        "INSERT INTO skills(id,course_id,title,description,position) VALUES(?,?,?,?,?)",
+        ["skill" + i, "course", "Раздел " + i, "Описание", i],
+      );
+      await f.db.run(
+        "INSERT INTO lessons(id,course_id,skill_id,title,content,minutes,position) VALUES(?,?,?,?,?,?,?)",
+        [
+          "lesson" + i,
+          "course",
+          "skill" + i,
+          "Раздел " + i,
+          "Правило помогает решить пример. Например, значение равно четырём.",
+          5,
+          i,
+        ],
+      );
+    }
+    await assert.rejects(
+      ensureCourseConcepts(f.db, "a", "course", 1),
+      (e: any) => e.status === 425,
+    );
+    assert.equal(
+      (await f.db.get("SELECT COUNT(*) AS n FROM course_concepts"))!.n,
+      0,
+    );
+    const completed = (await f.db.get(
+      "SELECT COUNT(*) AS n FROM lce_checks WHERE kind='registry' AND status='passed'",
+    ))!.n;
+    assert.equal(completed, 1);
+    const concepts = await ensureCourseConcepts(f.db, "a", "course", 1);
+    assert.equal(concepts.length, 4);
+    assert.equal(
+      (await f.db.get(
+        "SELECT COUNT(*) AS n FROM lce_checks WHERE kind='registry' AND status='passed'",
+      ))!.n,
+      2,
+    );
+  } finally {
+    f.close();
+  }
+});
+
+test("Optional unplanned domain nodes do not crash registry placement; missing required foundations are rejected", () => {
+  const nodes = [
+    { id: "core", prerequisites: [], related: ["optional"] },
+    { id: "optional", prerequisites: [], related: [] },
+  ];
+  assert.deepEqual(plannedConcepts(nodes, [{ concepts: ["core"] }]), [
+    { id: "core", prerequisites: [], related: [] },
+  ]);
+  assert.throws(
+    () =>
+      plannedConcepts(
+        [{ ...nodes[0], prerequisites: ["optional"] }, nodes[1]],
+        [{ concepts: ["core"] }],
+      ),
+    /предварительного понятия/,
+  );
 });

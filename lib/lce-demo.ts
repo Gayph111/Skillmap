@@ -7,7 +7,7 @@ export function demoConsistency(role: string, input: Row): Row {
     const selected: Row[] =
       input.selectedConcepts ||
       lessons.map((l, i) => ({
-        id: "concept-" + i,
+        id: "concept-" + (l.position ?? i),
         title: l.title,
         description: l.content?.slice(0, 200) || l.objective,
         prerequisites: [],

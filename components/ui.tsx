@@ -23,15 +23,32 @@ import rehypeKatex from "rehype-katex";
 import type { Skill, Course, Row } from "@/lib/types";
 import { ru } from "@/lib/ru";
 import { TermText } from "./course-glossary";
-export async function api(path: string, body?: any) {
-  const r = await fetch("/api/" + path, {
-    method: body === undefined ? "GET" : "POST",
-    headers: body === undefined ? {} : { "Content-Type": "application/json" },
-    body: body === undefined ? undefined : JSON.stringify(body),
-  });
-  const data = await r.json();
-  if (!r.ok) throw Error(data.error || "Не удалось выполнить запрос.");
-  return data;
+export async function api(
+  path: string,
+  body?: any,
+  onProgress?: (message: string) => void,
+) {
+  // 425 is emitted only after a checked registry part is persisted. Reads resume it safely.
+  for (let part = 0; part < 100; part++) {
+    const r = await fetch("/api/" + path, {
+      method: body === undefined ? "GET" : "POST",
+      credentials: "same-origin",
+      cache: "no-store",
+      headers: body === undefined ? {} : { "Content-Type": "application/json" },
+      body: body === undefined ? undefined : JSON.stringify(body),
+    });
+    const data = await r.json();
+    if (r.status === 425 && body === undefined) {
+      onProgress?.(data.error);
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      continue;
+    }
+    if (!r.ok) throw Error(data.error || "Не удалось выполнить запрос.");
+    return data;
+  }
+  throw Error(
+    "Словарь сохранён частично. Откройте урок ещё раз, чтобы продолжить подготовку.",
+  );
 }
 let workspaceRequest: Promise<Row> | null = null;
 export function openWorkspace(): Promise<Row> {
