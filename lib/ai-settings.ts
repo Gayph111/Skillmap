@@ -12,6 +12,7 @@ export function reasoningEffort(role: string): "low" | "medium" | "high" {
   return [
     "diagnostic_review",
     "concept_registry",
+    "concept_registry_repair",
     "consistency_review",
     "consistency_repair",
     "diagram",

@@ -2,6 +2,15 @@ import type { Row } from "./types";
 // Deterministic fixtures for explicit Demo mode; hosted API mode never substitutes these reviews.
 export function demoConsistency(role: string, input: Row): Row {
   if (role === "consistency_repair") return input.candidate;
+  if (role === "concept_registry_repair")
+    return {
+      concepts: input.items.map(({ concept }: { concept: Row }) => ({
+        id: concept.id,
+        definition: null,
+        simpleExplanation: null,
+        example: concept.example,
+      })),
+    };
   if (role === "concept_registry") {
     const lessons: Row[] = input.lessons;
     const selected: Row[] =

@@ -78,7 +78,7 @@ export class DemoAIProvider implements AIProvider {
     if (role === "diagnostic_review")
       return JSON.stringify({ approved: true, issues: [] });
     if (
-      ["concept_registry", "consistency_review", "consistency_repair"].includes(
+      ["concept_registry", "concept_registry_repair", "consistency_review", "consistency_repair"].includes(
         role,
       )
     )

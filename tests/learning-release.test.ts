@@ -115,7 +115,7 @@ test("Registry generation and review retries bypass the raw response cache", asy
     "Тест",
     "test-password",
   );
-  for (const role of ["concept_registry", "consistency_review"]) {
+  for (const role of ["concept_registry", "concept_registry_repair", "consistency_review"]) {
     let attempts = 0;
     const request = () =>
       withOperation({ userId }, () =>

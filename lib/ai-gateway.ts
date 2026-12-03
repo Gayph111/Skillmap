@@ -58,7 +58,7 @@ export function sanitizeAIInput(value: unknown): any {
 export function outputTokenLimit(role: string) {
   if (role === "diagnostic") return 6500;
   if (role === "diagnostic_review") return 2000;
-  if (role === "concept_registry" || role === "consistency_repair")
+  if (["concept_registry", "concept_registry_repair", "consistency_repair"].includes(role))
     return 14000;
   if (role === "consistency_review") return 7000;
   if (role === "interactive") return 10000;
@@ -141,7 +141,8 @@ export async function throughAIGateway<
       const cacheable =
           jsonMode &&
           ![
-            "assistant", "evaluator", "research_report", "concept_registry", "curriculum_final_assessment",
+            "assistant", "evaluator", "research_report", "concept_registry",
+            "concept_registry_repair", "curriculum_final_assessment",
           ].includes(role) &&
           !(role === "consistency_review" && safe?.kind === "registry"),
         cacheKey = createHash("sha256")

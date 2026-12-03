@@ -7,6 +7,7 @@ import { recordTrace } from "./system-traces";
 import { updateBKT, bktParameters } from "./bkt";
 import {
   registrySchema,
+  registryRepairSchema,
   consistencyReviewSchema,
   consistencyBundleSchema,
   type CourseConcept,
@@ -147,7 +148,7 @@ export async function saveConcepts(
     );
 }
 async function ai(
-  role: "concept_registry" | "consistency_review" | "consistency_repair",
+  role: "concept_registry" | "concept_registry_repair" | "consistency_review" | "consistency_repair",
   input: Row,
   schema: z.ZodType,
 ) {
@@ -246,6 +247,81 @@ function registryFeedback(report: RegistryReport) {
         : undefined,
   };
 }
+async function repairRegistryDraft(
+  input: Row,
+  draft: unknown,
+  feedback: ReturnType<typeof registryFeedback>,
+  requestTimeoutMs: number,
+) {
+  if (feedback.structuralErrors.length || !feedback.violations.length) return;
+  const parsed = registrySchema.safeParse(draft);
+  if (!parsed.success) return;
+  const { concepts } = parsed.data;
+  const byId = new Map(concepts.map((concept) => [concept.id, concept]));
+  const findings = new Map<string, ConsistencyReview["violations"]>();
+  for (const issue of feedback.violations) {
+    const ids = new Set(
+      [...issue.conceptIds, issue.target].filter((id) => byId.has(id)),
+    );
+    if (!ids.size) return;
+    for (const id of ids) {
+      const current = findings.get(id) || [];
+      current.push(issue);
+      findings.set(id, current);
+    }
+  }
+  const items = Array.from(findings, ([id, issues]) => ({
+    concept: byId.get(id)!,
+    issues,
+    exampleOnly: issues.every((issue) =>
+      issue.code === "missing_example" || /(?:^|\.)example$/i.test(issue.target),
+    ),
+  }));
+  const lessonIds = new Set([
+    ...items.map(({ concept }) => concept.firstLessonId),
+    ...feedback.violations.flatMap((issue) => issue.detail.match(/[a-z][a-z0-9_-]*/gi) || []),
+  ]);
+  const dependencyIds = new Set(items.flatMap(({ concept }) => concept.prerequisites));
+  const existing: { id: string }[] = input.existingConcepts || [];
+  const lessons: Row[] = input.lessons || input.allLessons || [];
+  const patch = registryRepairSchema.parse(
+    await ai(
+      "concept_registry_repair",
+      {
+        course: input.course,
+        items,
+        lessons: lessons.filter((l) => lessonIds.has(l.id)),
+        prerequisites: [...concepts, ...existing].filter((c) => dependencyIds.has(c.id)),
+        requestTimeoutMs,
+      },
+      registryRepairSchema,
+    ),
+  );
+  const patches = new Map(patch.concepts.map((concept) => [concept.id, concept]));
+  if (
+    patch.concepts.length !== items.length ||
+    items.some(({ concept }) => !patches.has(concept.id))
+  )
+    throw new HttpError(
+      422,
+      "Исправление должно вернуть ровно те понятия, которые указаны в замечаниях.",
+    );
+  const exampleOnly = new Set(items.filter((item) => item.exampleOnly).map((item) => item.concept.id));
+  return {
+    concepts: concepts.map((concept) => {
+      const update = patches.get(concept.id);
+      if (!update) return concept;
+      const example = update.example ?? concept.example;
+      if (exampleOnly.has(concept.id)) return { ...concept, example };
+      return {
+        ...concept,
+        example,
+        definition: update.definition ?? concept.definition,
+        simpleExplanation: update.simpleExplanation ?? concept.simpleExplanation,
+      };
+    }),
+  };
+}
 export async function registryIssuesForJob(db: DB, userId: string, jobId: string) {
   const last = await db.get(
     "SELECT report,candidate FROM lce_checks WHERE user_id=? AND job_id=? AND kind='registry' AND status='rejected' ORDER BY created_at DESC LIMIT 1",
@@ -295,10 +371,13 @@ export async function buildRegistry(
   for (let pass = 0; pass < passes; pass++) {
     const resume = pass === 0 && saved?.status === "candidate";
     const repairing = candidate !== null && !resume;
+    const repaired = repairing
+      ? await repairRegistryDraft(input, candidate, feedback, remaining(180000))
+      : undefined;
     const output = registrySchema.parse(
       resume
         ? candidate
-        : await ai(
+        : repaired ?? await ai(
             "concept_registry",
             {
               ...input,

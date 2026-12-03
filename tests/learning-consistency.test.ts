@@ -2,6 +2,8 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
 import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
+import { transpileModule } from "typescript";
 import type { DB } from "../lib/db";
 import { migrate } from "../lib/migrations";
 import { DemoAIProvider } from "../lib/ai";
@@ -14,6 +16,7 @@ import {
 import {
   registryErrors,
   buildRegistry,
+  RegistryDraftReady,
   plannedConcepts,
   alignmentErrors,
   saveConcepts,
@@ -810,15 +813,25 @@ test("Stage eight repairs plan order, resumes an exhausted assessment review, an
       if (role === "concept_registry") {
         registryGenerations++;
         const draft = JSON.parse(output);
-        const repair = repairRegistry && draft.concepts[0].id === "concept-0";
-        if (repair) assert.deepEqual(data.feedback.violations, [registryViolation]);
         Object.assign(draft.concepts[0], {
           firstLessonId: "missing-lesson",
           prerequisites: ["unknown-concept"],
           related: [],
-          example: repair ? example : "Выполните сложение.",
+          example: "Выполните сложение.",
         });
         return JSON.stringify(draft);
+      }
+      if (role === "concept_registry_repair") {
+        registryGenerations++;
+        assert.deepEqual(data.items.map((item: { issues: unknown }) => item.issues), [[registryViolation]]);
+        return JSON.stringify({
+          concepts: [{
+            id: "concept-0",
+            definition: null,
+            simpleExplanation: null,
+            example: repairRegistry ? example : "Выполните сложение.",
+          }],
+        });
       }
       if (role === "consistency_review" && data.kind === "registry") {
         assert.ok(data.requestTimeoutMs > 45000);
@@ -1044,6 +1057,108 @@ test("The final rubric uses all 30 lessons and replaces a saved first-batch rubr
       }
     }
     assert.equal(fullRequests, 2);
+  } finally {
+    DemoAIProvider.prototype.complete = complete;
+    f.close();
+  }
+});
+
+test("A saved TypeScript registry rejection repairs the JSON example without changing neighboring entries", async () => {
+  const f = await fixture();
+  const complete = DemoAIProvider.prototype.complete;
+  try {
+    const topic: CourseConcept = {
+      id: "untrusted-data",
+      title: "Непроверенные данные и границы типизации",
+      aliases: ["unknown"],
+      definition: "Проверяйте поля отдельно от обработки ошибки разбора.",
+      simpleExplanation: "Сначала разберите JSON, затем проверьте форму значения.",
+      example: "Используйте typeof, чтобы различить строки и числа.",
+      firstLessonId: "l22",
+      prerequisites: ["typeof"],
+      related: [],
+      criteria: ["Различить тип поля и синтаксическую ошибку"],
+      difficulty: 0.3,
+    };
+    const neighbor: CourseConcept = {
+      ...topic,
+      id: "typeof",
+      title: "Проверка типа через typeof",
+      aliases: [],
+      definition: "Оператор typeof возвращает строку с именем типа значения.",
+      simpleExplanation: "typeof помогает различить строку и число.",
+      example: "typeof 3 возвращает 'number'.",
+      firstLessonId: "l12",
+      prerequisites: [],
+    };
+    const course = { title: "Основы TypeScript" };
+    const input = {
+      course,
+      selectedConcepts: [neighbor, topic],
+      lessons: [
+        { id: "l12", position: 11, title: "Сужение типов", concepts: [neighbor.id] },
+        { id: "l22", position: 21, title: "Безопасная проверка JSON", concepts: [topic.id] },
+      ],
+    };
+    const issue = {
+      code: "missing_example",
+      target: "example",
+      conceptIds: [topic.id],
+      detail: "Покажите проверку результата JSON.parse как unknown. Покажите три случая: верное имя, числовое поле name и невалидный JSON.",
+    };
+    const code = `function readName(source: string): string {
+  let value: unknown;
+  try {
+    value = JSON.parse(source);
+  } catch {
+    return "Ошибка разбора";
+  }
+  if (typeof value !== "object" || value === null ||
+      !("name" in value) || typeof value.name !== "string") {
+    return "Поле name должно быть строкой";
+  }
+  return value.name;
+}
+console.log(readName('{"name":"Ира"}')); // Ира
+console.log(readName('{"name":3}')); // Поле name должно быть строкой
+console.log(readName('{')); // Ошибка разбора`;
+    const example = "```ts\n" + code + "\n```";
+    const results: string[] = [];
+    runInNewContext(transpileModule(code, {}).outputText, {
+      console: { log: (value: string) => results.push(value) },
+    });
+    assert.deepEqual(results, ["Ира", "Поле name должно быть строкой", "Ошибка разбора"]);
+    assert.ok(example.length > 400);
+
+    const job = await createGenerationJob(f.db, "a", "curriculum", { goal: course.title });
+    await f.db.run(
+      "INSERT INTO lce_checks(id,user_id,job_id,target_id,kind,source_hash,status,report,candidate,duration_ms,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+      [
+        "saved-json-review", "a", job.id, job.id, "registry", lceHash(input), "rejected",
+        JSON.stringify({ approved: false, violations: [issue], structuralErrors: [] }),
+        JSON.stringify({ concepts: [neighbor, topic] }), 0, Date.now(),
+      ],
+    );
+    const roles: string[] = [];
+    DemoAIProvider.prototype.complete = async function (role, data) {
+      roles.push(role);
+      if (role === "concept_registry_repair") {
+        assert.deepEqual(data.items, [{ concept: topic, issues: [issue], exampleOnly: true }]);
+        assert.deepEqual(data.lessons, [input.lessons[1]]);
+        assert.deepEqual(data.prerequisites, [neighbor]);
+        return JSON.stringify({ concepts: [{
+          id: topic.id, example, definition: "Необязательная правка определения", simpleExplanation: null,
+        }] });
+      }
+      assert.equal(role, "consistency_review");
+      assert.deepEqual(data.registry.concepts, [neighbor, { ...topic, example }]);
+      return complete.call(this, role, data);
+    };
+    await assert.rejects(buildRegistry(f.db, "a", input, job.id), RegistryDraftReady);
+    assert.deepEqual(roles, ["concept_registry_repair"]);
+    const result = await buildRegistry(f.db, "a", input, job.id);
+    assert.deepEqual(roles, ["concept_registry_repair", "consistency_review"]);
+    assert.deepEqual(result, [neighbor, { ...topic, example }]);
   } finally {
     DemoAIProvider.prototype.complete = complete;
     f.close();

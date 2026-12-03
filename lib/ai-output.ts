@@ -5,6 +5,7 @@ import {
 } from "./diagnostic-contract";
 import {
   registrySchema,
+  registryRepairSchema,
   consistencyReviewSchema,
   consistencyBundleSchema,
 } from "./lce-contracts";
@@ -62,6 +63,7 @@ export const codexOutputSchemas: Record<string, Schema> = {
   diagnostic: z.toJSONSchema(diagnosticDraftSchema),
   diagnostic_review: z.toJSONSchema(diagnosticReviewSchema),
   concept_registry: z.toJSONSchema(registrySchema),
+  concept_registry_repair: z.toJSONSchema(registryRepairSchema),
   consistency_review: z.toJSONSchema(consistencyReviewSchema),
   consistency_repair: z.toJSONSchema(consistencyBundleSchema),
   diagram: z.toJSONSchema(diagramDraftSchema),
