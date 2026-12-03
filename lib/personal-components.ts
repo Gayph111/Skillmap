@@ -110,6 +110,18 @@ export async function compilePersonalPlayground(
   const { compilePlayground } = await import("./typescript-playground");
   return compilePlayground(input);
 }
+export async function configurePersonalComponent(db:DB,userId:string,request:string,options:{courseId?:string;title?:string}={}) {
+  const items=await personalComponents(db,userId,options.courseId),text=request.toLowerCase();
+  const selected=items.find(c=>options.title&&c.title.toLowerCase()===options.title.toLowerCase())
+    ||items.find(c=>text.includes(c.title.toLowerCase()))
+    ||items.find(c=>c.kind==="typescript"&&/typescript|javascript|плейграунд|playground|редактор/.test(text))
+    ||items.find(c=>/замет|блокнот/.test(c.title.toLowerCase())&&/замет|блокнот/.test(text))
+    ||(items.length===1?items[0]:undefined);
+  if(!selected)throw new HttpError(409,items.length?"Уточните название инструмента: "+items.map(c=>c.title).join(", "):"Личных инструментов пока нет.");
+  if(/отмени|откат|предыдущ.*верси/.test(text))return personalComponentPost(db,userId,{action:"rollback",id:selected.id,revision:selected.revision});
+  const hide=/убери|убрать|скрой|скрыть|удали|удалить|выключи|отключи/.test(text),show=/верни|покажи|включи|восстанови/.test(text);
+  return personalComponentPost(db,userId,{action:"configure",id:selected.id,revision:selected.revision,...(hide||show?{active:!hide}:{}),...(/слева|справа|left|right|главн|под (?:урок|контент)/i.test(text)?{placement:requestedPlacement(text)}:{})});
+}
 export async function personalComponentPost(
   db: DB,
   userId: string,

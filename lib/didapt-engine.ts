@@ -34,7 +34,7 @@ import {
 } from "./didapt-runtime";
 import { equationOf } from "./didapt-spec";
 import { aiWithFallback, aiProvider } from "./ai";
-import { createPersonalComponent, redesignPersonalInterface, personalComponents } from "./personal-components";
+import { createPersonalComponent, redesignPersonalInterface, personalComponents, configurePersonalComponent } from "./personal-components";
 export const toolNames = [
   "get_user_learning_profile",
   "get_learning_profile",
@@ -55,6 +55,7 @@ export const toolNames = [
   "update_layout",
   "create_ui_component",
   "create_personal_component",
+  "configure_personal_component",
   "redesign_interface",
   "apply_personal_patch",
   "rollback_personal_patch",
@@ -200,7 +201,7 @@ export const DidaptEngine = {
     const op = operationSchema.parse(operation);
     const needed =
       op.tool.includes("patch") ||
-      ["update_theme", "update_layout", "create_ui_component", "create_personal_component", "redesign_interface"].includes(op.tool)
+      ["update_theme", "update_layout", "create_ui_component", "create_personal_component", "configure_personal_component", "redesign_interface"].includes(op.tool)
         ? "dynamicUI"
         : op.tool === "generate_minigame" || op.tool === "generate_simulation"
           ? "generatedMinigames"
@@ -231,6 +232,10 @@ export const DidaptEngine = {
     if(op.tool==="redesign_interface") {
       const state=await redesignPersonalInterface(db,userId,op.goal||context.request);
       return {tool:op.tool,status:"applied",ui:state,summary:`DidApt применил оформление «${state.config.design?.name}» ко всему вашему интерфейсу. Оно сохранено только в вашем аккаунте; предыдущую версию можно вернуть.`};
+    }
+    if(op.tool==="configure_personal_component") {
+      const component=await configurePersonalComponent(db,userId,context.request,{courseId:context.courseId,title:op.title});
+      return {tool:op.tool,status:"applied",component,summary:`DidApt ${component.active?"обновил размещение и настройки":"скрыл"} «${component.title}». Сохранённые данные инструмента остаются в вашем аккаунте.`};
     }
     if(op.tool==="create_personal_component" || (op.tool==="create_ui_component"&&!/график|прогресс/i.test(context.request))) {
       const component=await createPersonalComponent(db,userId,context.request,{courseId:context.courseId,lessonId:context.lessonId,title:op.title});
@@ -503,6 +508,7 @@ export function localIntent(
   const directAction = /созда(?:й|ть)|сдела(?:й|ть)|добав(?:ь|ить)|измени|поменяй|настрой|перенеси|переделай|обнови|исправь|поставь|закинь|хочу|нужен|нужна|сгенерируй|redesign|add|create/i.test(m);
   const personalTool = /плейграунд|playground|редактор.{0,30}(?:код|typescript|javascript)|(?:боков|личн|персональн|ui[ -])[^.!?]{0,60}(?:компонент|виджет|инструмент)|виджет|компонент|таймер|калькулятор|чек.?лист|список дел|ежедневник|блокнот|таблиц.*план/i.test(m);
   const redesign = /liquid.?glass|ликвид|стеклян|полностью.*(?:дизайн|оформлен|интерфейс)|(?:дизайн|оформлен).*полностью|неон|брутал|стиль.*(?:сайт|интерфейс)|(?:измени|переделай|поменяй|обнови).*(?:дизайн|оформлен)/i.test(m);
+  if(/убери|убрать|скрой|скрыть|удали|удалить|выключи|отключи|перенеси|перемести|верни|восстанови|откати/.test(m) && /компонент|инструмент|виджет|playground|плейграунд|редактор|блокнот|заметк|планировщик/.test(m))return{operations:[{tool:"configure_personal_component",goal:message.slice(0,500)}]};
   if(directAction && (personalTool || redesign)) {
     const operations: z.infer<typeof planSchema>["operations"] = [];
     if(redesign)operations.push({tool:"redesign_interface",goal:message.slice(0,500)});

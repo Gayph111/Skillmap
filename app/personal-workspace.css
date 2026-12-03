@@ -21,6 +21,8 @@
 .personal-shelf {
   min-width: 0;
 }
+.personal-workspace.has-left .page-heading,.personal-workspace.has-right .page-heading {display:block}
+.personal-workspace.has-left .page-heading h1,.personal-workspace.has-right .page-heading h1 {font-size:clamp(28px,3vw,42px)}
 .personal-shelf {
   display: grid;
   gap: 18px;

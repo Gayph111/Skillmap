@@ -110,6 +110,7 @@ export const codexOutputSchemas: Record<string, Schema> = {
             "update_layout",
             "create_ui_component",
             "create_personal_component",
+            "configure_personal_component",
             "redesign_interface",
             "apply_personal_patch",
             "rollback_personal_patch",
