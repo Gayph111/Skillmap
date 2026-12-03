@@ -258,10 +258,19 @@ async function repairRegistryDraft(
   if (!parsed.success) return;
   const { concepts } = parsed.data;
   const byId = new Map(concepts.map((concept) => [concept.id, concept]));
+  const titleKey = (value: string) => norm(value).replace(/\.$/, "");
+  const titleIds = new Map<string, string | null>();
+  for (const concept of concepts) {
+    const key = titleKey(concept.title);
+    titleIds.set(key, titleIds.has(key) ? null : concept.id);
+  }
   const findings = new Map<string, ConsistencyReview["violations"]>();
   for (const issue of feedback.violations) {
     const ids = new Set(
-      [...issue.conceptIds, issue.target].filter((id) => byId.has(id)),
+      [...issue.conceptIds, issue.target].flatMap((target) => {
+        const id = byId.has(target) ? target : titleIds.get(titleKey(target));
+        return id ? [id] : [];
+      }),
     );
     if (!ids.size) return;
     for (const id of ids) {

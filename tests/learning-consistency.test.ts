@@ -1103,8 +1103,8 @@ test("A saved TypeScript registry rejection repairs the JSON example without cha
     const issue = {
       code: "missing_example",
       target: "example",
-      conceptIds: [topic.id],
-      detail: "Покажите проверку результата JSON.parse как unknown. Покажите три случая: верное имя, числовое поле name и невалидный JSON.",
+      conceptIds: [topic.title + "."],
+      detail: "Добавьте в l22 проверку результата JSON.parse как unknown. Покажите три случая: верное имя, числовое поле name и невалидный JSON.",
     };
     const code = `function readName(source: string): string {
   let value: unknown;
