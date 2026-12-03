@@ -1,5 +1,5 @@
-import {microPrerequisites} from "../lib/study-service";
-import {acknowledgeBridge} from "../lib/learning-consistency";
+import { microPrerequisites } from "../lib/study-service";
+import { acknowledgeBridge } from "../lib/learning-consistency";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
@@ -17,6 +17,12 @@ import {
   activeExercise,
 } from "../lib/study-service";
 import { accessibleLesson } from "../lib/service";
+import { DemoAIProvider } from "../lib/ai";
+import {
+  ensureLessonConsistency,
+  lceHash,
+  prepareExerciseGate,
+} from "../lib/learning-consistency";
 
 async function fixture() {
   const sqlite = new DatabaseSync(":memory:");
@@ -112,6 +118,190 @@ test("SQLite study state: persistent private notes, stale-write protection, chec
   }
 });
 
+test("Active repair retains rejected drafts privately, reviews actual teaching and binds hints to the aligned original exercise", async () => {
+  const f = await fixture(),
+    original = DemoAIProvider.prototype.complete;
+  const oldProvider = process.env.AI_PROVIDER;
+  process.env.AI_PROVIDER = "demo";
+  let reject = true,
+    generations = 0,
+    activeReviews = 0,
+    repairInput: any;
+  try {
+    await ensureLessonConsistency(f.db, "alice", f.lesson);
+    // Historical questions remain in storage but must not ground new hints.
+    await f.db.run(
+      "INSERT INTO exercises(id,lesson_id,kind,prompt,options,answer,hint,explanation,rubric,difficulty) VALUES(?,?,?,?,?,?,?,?,?,?)",
+      [
+        "aaa-stale",
+        f.lesson.id,
+        "number",
+        "Устаревшее несогласованное задание",
+        "[]",
+        "99",
+        "Старая подсказка",
+        "Старое объяснение",
+        "[]",
+        0.3,
+      ],
+    );
+    DemoAIProvider.prototype.complete = async function (role, input) {
+      if (role === "lesson") {
+        generations++;
+        assert.notEqual(input.exercise.id, "aaa-stale");
+        if (generations > 1) {
+          assert.ok(input.previousCandidate);
+          assert.ok(
+            input.feedback.includes("Исправьте только третью подсказку."),
+          );
+          repairInput = input;
+        }
+        const pack = JSON.parse(await original.call(this, role, input));
+        pack.cards[0].text = "Определение из видимой ученику карточки.";
+        pack.cards[0].example = "Конкретный разобранный пример карточки.";
+        pack.steps[0].reveal = "Пошаговое объяснение, доступное ученику.";
+        pack.prediction.explanation =
+          "Скрытый ключ вопроса не является теорией.";
+        return JSON.stringify(pack);
+      }
+      if (role === "consistency_review" && input.kind === "active") {
+        activeReviews++;
+        assert.notEqual(input.referenceExercise.id, "aaa-stale");
+        assert.match(
+          input.bundle.theory,
+          /Определение из видимой ученику карточки/,
+        );
+        assert.match(input.bundle.theory, /Пошаговое объяснение/);
+        assert.doesNotMatch(input.bundle.theory, /Скрытый ключ вопроса/);
+        const report = JSON.parse(await original.call(this, role, input));
+        if (reject) {
+          report.approved = false;
+          report.violations = [
+            {
+              code: "incorrect_content",
+              target: "extra.hints",
+              conceptIds: [],
+              detail: "Исправьте только третью подсказку.",
+            },
+          ];
+        }
+        return JSON.stringify(report);
+      }
+      return original.call(this, role, input);
+    };
+    await assert.rejects(
+      prepareExperience(f.db, f.lesson, "alice"),
+      /Интерактивные задания/,
+    );
+    assert.equal(generations, 3);
+    const pending = await studyView(f.db, f.lesson, "alice");
+    assert.equal(pending.experience, null);
+    assert.doesNotMatch(JSON.stringify(pending), /Исправьте только третью/);
+    reject = false;
+    const ready = await prepareExperience(f.db, f.lesson, "alice");
+    assert.ok(ready.experience);
+    assert.equal(generations, 4);
+    assert.equal(
+      repairInput.previousCandidate.cards[0].text,
+      "Определение из видимой ученику карточки.",
+    );
+    const reviewsBefore = activeReviews;
+    await microPrerequisites(f.db, "alice", f.lesson, "prediction");
+    assert.equal(
+      activeReviews,
+      reviewsBefore,
+      "Cached approval uses the same combined teaching source",
+    );
+    const ex = await activeExercise(f.db, "alice", f.lesson, "transfer");
+    const alignment = await f.db.get(
+      "SELECT source_hash FROM exercise_alignment WHERE exercise_id=?",
+      [ex.id],
+    );
+    assert.equal(alignment!.source_hash, lceHash(f.lesson.content));
+    await prepareExerciseGate(
+      f.db,
+      "alice",
+      f.lesson,
+      (await f.db.get("SELECT * FROM exercises WHERE id=?", [ex.id]))!,
+    );
+    assert.equal(activeReviews, reviewsBefore);
+    assert.equal("answerIndex" in ready.experience!.prediction, false);
+  } finally {
+    DemoAIProvider.prototype.complete = original;
+    if (oldProvider === undefined) delete process.env.AI_PROVIDER;
+    else process.env.AI_PROVIDER = oldProvider;
+    f.close();
+  }
+});
+
+test("Active repair registers a focused prerequisite only after its visible explanation passes review", async () => {
+  const f = await fixture(),
+    original = DemoAIProvider.prototype.complete;
+  const oldProvider = process.env.AI_PROVIDER;
+  process.env.AI_PROVIDER = "demo";
+  let reviews = 0;
+  const definition = "Исключение останавливает обычное выполнение программы.";
+  const example = 'После throw "Стоп" следующая строка не выполняется.';
+  try {
+    DemoAIProvider.prototype.complete = async function (role, input) {
+      const output = JSON.parse(await original.call(this, role, input));
+      if (role === "lesson") {
+        output.cards[0] = {
+          title: "Синхронное исключение",
+          text: definition,
+          example,
+        };
+      }
+      if (role === "consistency_review" && input.kind === "active") {
+        assert.equal(
+          await f.db.get(
+            "SELECT id FROM course_concepts WHERE course_id='python' AND id='sync-exception'",
+          ),
+          undefined,
+        );
+        if (++reviews === 1) {
+          output.additionalConcepts = [
+            {
+              id: "sync-exception",
+              title: "Синхронное исключение",
+              aliases: ["throw"],
+              definition,
+              simpleExplanation: definition,
+              example,
+              prerequisites: [],
+              related: [],
+              firstLessonId: f.lesson.id,
+              criteria: ["Определяет остановку выполнения"],
+              difficulty: 0.2,
+            },
+          ];
+        } else {
+          assert.ok(input.registry.some((c: any) => c.id === "sync-exception"));
+          output.usage.push({
+            conceptId: "sync-exception",
+            mode: "introduced",
+            quote: definition,
+            exampleQuote: example,
+          });
+        }
+      }
+      return JSON.stringify(output);
+    };
+    await prepareExperience(f.db, f.lesson, "alice");
+    assert.equal(reviews, 2);
+    assert.ok(
+      await f.db.get(
+        "SELECT id FROM course_concepts WHERE course_id='python' AND id='sync-exception'",
+      ),
+    );
+  } finally {
+    DemoAIProvider.prototype.complete = original;
+    if (oldProvider === undefined) delete process.env.AI_PROVIDER;
+    else process.env.AI_PROVIDER = oldProvider;
+    f.close();
+  }
+});
+
 test("SQLite board: backfills completed lessons once, respects owners and pinning, schedules recall from one day later", async () => {
   const f = await fixture();
   const oldProvider = process.env.AI_PROVIDER;
@@ -142,7 +332,10 @@ test("SQLite board: backfills completed lessons once, respects owners and pinnin
     const pack = (await studyView(f.db, f.lesson, "alice")).experience!;
     const right = pack.recall.options.indexOf("5");
     const wrong = right === 0 ? 1 : 0;
-    for(const b of (await microPrerequisites(f.db,"alice",f.lesson,"recall")).bridges)await acknowledgeBridge(f.db,"alice",b.id);
+    for (const b of (
+      await microPrerequisites(f.db, "alice", f.lesson, "recall")
+    ).bridges)
+      await acknowledgeBridge(f.db, "alice", b.id);
     const failed = await studyAction(f.db, "alice", f.lesson.id, {
       action: "check",
       kind: "recall",

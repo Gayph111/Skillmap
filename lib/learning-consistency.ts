@@ -758,6 +758,7 @@ export async function reviewConsistency(
   extra?: unknown,
   override?: CourseConcept[],
   requestTimeoutMs = 90000,
+  referenceExercise?: ConsistencyBundle["exercises"][number],
 ) {
   const start = Date.now(),
     context = await knowledgeContext(db, userId, lesson, override);
@@ -770,6 +771,7 @@ export async function reviewConsistency(
         ...context,
         bundle,
         extra: extra || null,
+        referenceExercise: referenceExercise || null,
         requestTimeoutMs,
       },
       consistencyReviewSchema,
@@ -785,9 +787,20 @@ export async function reviewConsistency(
       [lesson.course_id],
     );
   const errors = registryErrors(registry, lessons);
-  // Proposed concepts are not treated as taught; the next repair must actually define and exemplify them.
-  errors.push(...alignmentErrors(report, context, bundle));
-  if (newConcepts.length)
+  // Active cards may already teach a focused subskill missing from the course registry.
+  // Require the independent review AND actual definition/example quotes before accepting it.
+  const activeContext = kind === "active" ? {
+    ...context,
+    registry: [...context.registry, ...newConcepts.map((c) => ({
+      ...c, state: "NOT_INTRODUCED", diagnosticConfirmed: false, placement: "current" as const,
+    }))],
+  } : context;
+  errors.push(...alignmentErrors(report, activeContext, bundle));
+  if (kind === "active") {
+    for (const c of newConcepts)
+      if (report.usage.find((u) => u.conceptId === c.id)?.mode !== "introduced")
+        errors.push("Дополнительное понятие нужно объяснить с примером: " + c.title);
+  } else if (newConcepts.length)
     errors.push(
       "Дополнительные понятия нужно включить в теорию и повторно проверить: " +
         newConcepts.map((c) => c.title).join(", "),
@@ -906,8 +919,9 @@ export async function persistAlignment(
   report: ConsistencyReview,
   bundle: ConsistencyBundle,
   idMap: Record<string, string> = {},
+  sourceTheory = bundle.theory,
 ) {
-  const sourceHash = lceHash(bundle.theory);
+  const sourceHash = lceHash(sourceTheory);
   for (const usage of report.usage) {
     if (usage.mode === "introduced")
       await db.run(

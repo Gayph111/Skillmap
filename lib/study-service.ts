@@ -17,9 +17,15 @@ import {
   exerciseBundle,
   requiredConceptGate,
   conceptEvent,
+  alignedExercises,
+  saveConcepts,
 } from "./learning-consistency";
 import { generationBudget } from "./generation-budget";
-import type { ConsistencyBundle } from "./lce-contracts";
+import {
+  registrySchema,
+  type ConsistencyBundle,
+  type CourseConcept,
+} from "./lce-contracts";
 import {
   accessibleLesson,
   requireUnlocked,
@@ -35,7 +41,7 @@ import {
 
 const hash = (l: Row) =>
   createHash("sha256")
-    .update(`active-v2-lce:${l.title}:${l.content}`)
+    .update(`active-v3-lce:${l.title}:${l.content}`)
     .digest("hex");
 async function cached(db: DB, lesson: Row) {
   const row = await db.get(
@@ -71,6 +77,16 @@ export async function studyView(db: DB, lesson: Row, userId: string) {
   };
 }
 const preparing = new Map<string, Promise<void>>();
+async function sourceExercise(db: DB, lesson: Row) {
+  const rows = await db.all(
+    "SELECT * FROM exercises WHERE lesson_id=? AND user_id IS NULL AND phase IS NULL ORDER BY id",
+    [lesson.id],
+  );
+  const raw = (await alignedExercises(db, lesson, rows))[0];
+  if (!raw)
+    throw new HttpError(409, "Сначала подготовьте основное задание урока.");
+  return raw;
+}
 export async function prepareExperience(db: DB, lesson: Row, userId: string) {
   await ensureLessonConsistency(db, userId, lesson);
   if (!(await cached(db, lesson))) {
@@ -83,15 +99,31 @@ export async function prepareExperience(db: DB, lesson: Row, userId: string) {
           "SELECT title,goal FROM courses WHERE id=?",
           [lesson.course_id],
         );
-        const raw = await db.get(
-          "SELECT * FROM exercises WHERE lesson_id=? AND user_id IS NULL AND phase IS NULL ORDER BY id LIMIT 1",
-          [lesson.id],
+        const raw = await sourceExercise(db, lesson);
+        const pending = await db.get(
+          "SELECT config FROM lesson_experiences WHERE lesson_id=? AND source_hash=? AND provider='pending-review'",
+          [lesson.id, hash(lesson)],
         );
-        if (!raw) throw new HttpError(404, "Для урока пока нет задания.");
+        const draft = json(pending?.config);
+        const saved = experienceSchema.safeParse(draft.draft);
+        const savedRegistry = registrySchema.safeParse({
+          concepts: draft.registry,
+        });
+        const resume =
+          draft.sourceExerciseId === raw.id &&
+          saved.success &&
+          savedRegistry.success;
+        let previousCandidate = resume ? saved.data : undefined;
+        let registry: CourseConcept[] | undefined = resume
+          ? savedRegistry.data.concepts
+          : undefined;
+        let violations = resume ? draft.violations : [];
+        let approvedCheck:
+          Awaited<ReturnType<typeof reviewConsistency>> | undefined;
         let pack: z.infer<typeof experienceSchema> | undefined,
           provider = "",
-          feedback: string[] = [];
-        for (let pass = 0; pass < 2; pass++) {
+          feedback: string[] = resume ? draft.feedback : [];
+        for (let pass = 0; pass < 3; pass++) {
           const result = await aiWithFallback(
             "lesson",
             {
@@ -100,7 +132,14 @@ export async function prepareExperience(db: DB, lesson: Row, userId: string) {
               exercise: parseExercise(raw),
               sourceCards: quickCards(lesson.content),
               labKind: labFor(lesson as any, course as any),
-              learningConsistency: await knowledgeContext(db, userId, lesson),
+              learningConsistency: await knowledgeContext(
+                db,
+                userId,
+                lesson,
+                registry,
+              ),
+              previousCandidate,
+              violations,
               feedback,
               requestTimeoutMs: remaining(),
               schema: z.toJSONSchema(experienceSchema),
@@ -116,33 +155,88 @@ export async function prepareExperience(db: DB, lesson: Row, userId: string) {
             experienceBundle(lesson, candidate),
             "active",
             candidate,
-            undefined,
+            registry,
             remaining(),
+            exerciseBundle(raw),
           );
           if (checked.approved) {
+            if (checked.newConcepts.length)
+              registry = [
+                ...(registry ||
+                  checked.context.registry.map(
+                    ({ state, diagnosticConfirmed, placement, ...c }) => c,
+                  )),
+                ...checked.newConcepts,
+              ];
+            approvedCheck = checked;
             pack = candidate;
             provider = result.provider;
             break;
           }
+          previousCandidate = candidate;
+          violations = checked.report.violations;
+          registry = [
+            ...(registry ||
+              checked.context.registry.map(
+                ({ state, diagnosticConfirmed, placement, ...c }) => c,
+              )),
+            ...checked.newConcepts,
+          ];
           feedback = [
             ...checked.errors,
             ...checked.report.violations.map((v) => v.detail),
           ];
+          // Rejected material remains private; a retry repairs this exact draft.
+          await db.run(
+            "INSERT INTO lesson_experiences(lesson_id,source_hash,config,provider,created_at) VALUES(?,?,?,?,?) ON CONFLICT(lesson_id) DO UPDATE SET source_hash=excluded.source_hash,config=excluded.config,provider=excluded.provider,created_at=excluded.created_at",
+            [
+              lesson.id,
+              hash(lesson),
+              JSON.stringify({
+                draft: candidate,
+                feedback,
+                violations,
+                registry,
+                sourceExerciseId: raw.id,
+              }),
+              "pending-review",
+              Date.now(),
+            ],
+          );
         }
         if (!pack)
           throw new HttpError(
             422,
             "Интерактивные задания требуют пояснения понятий. Конспект доступен; повторите подготовку.",
           );
-        await db.run(
-          "INSERT INTO lesson_experiences(lesson_id,source_hash,config,provider,created_at) VALUES(?,?,?,?,?) ON CONFLICT(lesson_id) DO UPDATE SET source_hash=excluded.source_hash,config=excluded.config,provider=excluded.provider,created_at=excluded.created_at",
-          [lesson.id, hash(lesson), JSON.stringify(pack), provider, Date.now()],
-        );
-        // A completed lesson may have acquired a source-only summary before its active version was ready.
-        await db.run("UPDATE board_cards SET summary=? WHERE lesson_id=?", [
-          JSON.stringify(pack.cards),
-          lesson.id,
-        ]);
+        await db.tx(async (tx) => {
+          if (registry) await saveConcepts(tx, lesson.course_id, registry);
+          await persistAlignment(
+            tx,
+            userId,
+            lesson,
+            approvedCheck!.id,
+            approvedCheck!.report,
+            experienceBundle(lesson, pack),
+            {},
+            lesson.content,
+          );
+          await tx.run(
+            "INSERT INTO lesson_experiences(lesson_id,source_hash,config,provider,created_at) VALUES(?,?,?,?,?) ON CONFLICT(lesson_id) DO UPDATE SET source_hash=excluded.source_hash,config=excluded.config,provider=excluded.provider,created_at=excluded.created_at",
+            [
+              lesson.id,
+              hash(lesson),
+              JSON.stringify(pack),
+              provider,
+              Date.now(),
+            ],
+          );
+          // A completed lesson may have acquired a source-only summary before its active version was ready.
+          await tx.run("UPDATE board_cards SET summary=? WHERE lesson_id=?", [
+            JSON.stringify(pack.cards),
+            lesson.id,
+          ]);
+        });
       })();
       preparing.set(key, work);
       work.finally(() => preparing.delete(key)).catch(() => {});
@@ -436,6 +530,7 @@ export async function activeExercise(
       json(check.report),
       experienceBundle(lesson, pack),
       { [kind]: id },
+      lesson.content,
     );
   return publicExercise(
     (await db.get("SELECT * FROM exercises WHERE id=? AND user_id=?", [
@@ -444,7 +539,7 @@ export async function activeExercise(
     ]))!,
   );
 }
-function experienceBundle(lesson: Row, pack: Row): ConsistencyBundle {
+export function experienceBundle(lesson: Row, pack: Row): ConsistencyBundle {
   const exercises = ["prediction", "mistake", "recall"].map((key) => ({
     id: key,
     kind: "choice" as const,
@@ -457,7 +552,14 @@ function experienceBundle(lesson: Row, pack: Row): ConsistencyBundle {
     difficulty: 0.3,
   }));
   return {
-    theory: lesson.content,
+    // These are actual teaching surfaces shown in the lesson, not answer keys.
+    theory: [
+      lesson.content,
+      ...pack.cards.map(
+        (c: Row) => `### ${c.title}\n${c.text}\n\n${c.example}`,
+      ),
+      ...pack.steps.map((s: Row) => `### ${s.task}\n${s.reveal}`),
+    ].join("\n\n"),
     exercises: [
       ...exercises,
       {
@@ -467,7 +569,7 @@ function experienceBundle(lesson: Row, pack: Row): ConsistencyBundle {
         options: pack.transfer.options,
         answerJson: JSON.stringify(
           pack.transfer.kind === "number"
-            ? Number(pack.transfer.answer)
+            ? Number(pack.transfer.answer.replace(",", "."))
             : pack.transfer.answer,
         ),
         hint: pack.transfer.hint,
@@ -507,7 +609,11 @@ export async function microPrerequisites(
       }),
     ],
   );
-  if (!check || json(check.candidate).theory !== lesson.content) {
+  if (
+    !check ||
+    json(check.candidate).theory !==
+      experienceBundle(lesson, stored.pack).theory
+  ) {
     const checked = await reviewConsistency(
       db,
       userId,
@@ -515,6 +621,9 @@ export async function microPrerequisites(
       experienceBundle(lesson, stored.pack),
       "active",
       stored.pack,
+      undefined,
+      90000,
+      exerciseBundle(await sourceExercise(db, lesson)),
     );
     if (!checked.approved)
       throw new HttpError(
