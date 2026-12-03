@@ -1033,3 +1033,6 @@ button:disabled {
     gap: 4px;
   }
 }
+
+/* Generated diagnostic code examples retain meaningful indentation. */
+.diagnostic-question, .diagnostic-option span, .diagnostic-detail p { white-space: pre-wrap; overflow-wrap: anywhere; }

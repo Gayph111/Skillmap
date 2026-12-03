@@ -1,3 +1,4 @@
+import { generateDiagnostic, storedQuestions } from "@/lib/diagnostic";
 import { diagramsForLesson } from "@/lib/learning-diagram";
 import { topicSupport } from "@/lib/topic-support";
 import { registerAccount, signInAccount, isRegistered } from "@/lib/accounts";
@@ -881,9 +882,20 @@ async function postRoute(request: Request, context: Context) {
           })
           .strict()
           .parse(input);
-        return respond(
-          diagnosticNext(json(row.config).goal, a.answers, a.lastId),
-        );
+        if (row.state !== "draft")
+          throw new HttpError(409, "Диагностика уже завершена.");
+        try {
+          return respond(
+            diagnosticNext(
+              json(row.config).goal,
+              a.answers,
+              a.lastId,
+              storedQuestions(json(row.config)),
+            ),
+          );
+        } catch (error) {
+          throw new HttpError(400, (error as Error).message);
+        }
       }
       if (!p[1]) {
         const config = intakeSchema.parse(input);
@@ -897,21 +909,36 @@ async function postRoute(request: Request, context: Context) {
           throw new HttpError(400, (e as Error).message);
         }
         const id = randomUUID();
+        const diagnostic = await generateDiagnostic(db, user.id, config, id);
         await db.tx((tx) =>
           tx.run(
             "INSERT INTO course_intakes(id,user_id,config,created_at) VALUES(?,?,?,?)",
-            [id, user.id, JSON.stringify(config), Date.now()],
+            [
+              id,
+              user.id,
+              JSON.stringify({ ...config, diagnostic }),
+              Date.now(),
+            ],
           ),
         );
         return respond(
-          { id, brief, support, questions: publicQuestions(config.goal) },
+          {
+            id,
+            brief,
+            support,
+            questions: publicQuestions(config.goal, diagnostic.questions),
+            diagnostic: { generated: true, count: diagnostic.questions.length },
+          },
           201,
         );
       }
       return respond(
         await db.tx(async (tx) => {
           const intake = await tx.get(
-            "SELECT * FROM course_intakes WHERE id=? AND user_id=?",
+            "SELECT * FROM course_intakes WHERE id=? AND user_id=?" +
+              (process.env.DATABASE_URL?.startsWith("postgres")
+                ? " FOR UPDATE"
+                : ""),
             [p[1], user.id],
           );
           if (!intake) throw new HttpError(404, "Подготовка курса не найдена.");
@@ -926,7 +953,28 @@ async function postRoute(request: Request, context: Context) {
               skipped: z.boolean().default(false),
             })
             .parse(input);
-          const config = intakeSchema.parse(json(intake.config));
+          const savedConfig = json(intake.config);
+          const config = intakeSchema.parse(savedConfig);
+          const submissionKey = JSON.stringify({
+            skipped: submission.skipped,
+            answers: Object.fromEntries(
+              Object.entries(submission.answers).sort(([a], [b]) =>
+                a.localeCompare(b),
+              ),
+            ),
+          });
+          if (intake.state === "ready") {
+            if (savedConfig.diagnosticSubmission !== submissionKey)
+              throw new HttpError(
+                409,
+                "Диагностика уже завершена. Для нового результата подготовьте новый тест.",
+              );
+            return {
+              id: intake.id,
+              brief: makeBrief(config),
+              diagnosis: json(intake.diagnosis),
+            };
+          }
           let diagnosis;
           try {
             diagnosis = diagnose(
@@ -934,13 +982,21 @@ async function postRoute(request: Request, context: Context) {
               submission.answers,
               submission.skipped,
               config.level,
+              storedQuestions(savedConfig),
             );
           } catch (e) {
             throw new HttpError(400, (e as Error).message);
           }
           await tx.run(
-            "UPDATE course_intakes SET diagnosis=?,state='ready' WHERE id=?",
-            [JSON.stringify(diagnosis), intake.id],
+            "UPDATE course_intakes SET diagnosis=?,config=?,state='ready' WHERE id=?",
+            [
+              JSON.stringify(diagnosis),
+              JSON.stringify({
+                ...savedConfig,
+                diagnosticSubmission: submissionKey,
+              }),
+              intake.id,
+            ],
           );
           return { id: intake.id, brief: makeBrief(config), diagnosis };
         }),

@@ -1071,8 +1071,11 @@ export async function publishCurriculum(db: DB, userId: string, jobId: string) {
         if (d.correct)
           for (const c of data.conceptRegistry as CourseConcept[])
             if (
-              [c.title, ...c.aliases].some(
-                (alias) => alias.toLowerCase() === d.area.toLowerCase(),
+              [c.title, ...c.aliases].some((alias) =>
+                [d.area, ...(d.concepts || [])].some(
+                  (name: string) =>
+                    alias.trim().toLowerCase() === name.trim().toLowerCase(),
+                ),
               )
             )
               await conceptEvent(
@@ -1081,7 +1084,7 @@ export async function publishCurriculum(db: DB, userId: string, jobId: string) {
                 courseId,
                 c.id,
                 "diagnostic",
-                jobId + ":" + d.area,
+                jobId + ":" + (d.id || d.area),
                 { area: d.area, confirmed: true },
               );
     await tx.run("INSERT INTO tests(id,course_id,title) VALUES(?,?,?)", [

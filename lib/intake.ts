@@ -19,6 +19,8 @@ export interface Question {
   options: string[];
   correct: number;
   explanation: string;
+  difficulty?: number;
+  concepts?: string[];
 }
 const q = (
   id: string,
@@ -287,20 +289,29 @@ export function makeBrief(config: IntakeConfig) {
 export function questionsFor(goal: string) {
   return banks[subjectOf(goal)] || [];
 }
-export function publicQuestions(goal: string) {
-  return questionsFor(goal).map(
-    ({ correct, explanation, ...question }) => question,
-  );
+export function publicQuestions(
+  goal: string,
+  questions: Question[] = questionsFor(goal),
+) {
+  // Allowlist: neither keys, calculations nor explanations leave the server before submission.
+  return questions.map(({ id, area, prompt, options }) => ({
+    id,
+    area,
+    prompt,
+    options,
+  }));
 }
 export function diagnosticNext(
   goal: string,
   answers: Record<string, number | null>,
   lastId: string,
+  questions: Question[] = questionsFor(goal),
 ) {
-  const bank = questionsFor(goal),
+  const bank = questions,
     last = bank.find((q) => q.id === lastId);
   if (
     !last ||
+    !(lastId in answers) ||
     Object.keys(answers).some((id) => !bank.some((q) => q.id === id))
   )
     throw Error("Неизвестный вопрос диагностики.");
@@ -329,20 +340,20 @@ export function diagnosticNext(
     loop: 2,
     function: 3,
   };
+  const difficultyOf = (q: Question) => q.difficulty || difficulty[q.id] || 2;
   const target =
     answers[lastId] === last.correct
-      ? Math.min(3, (difficulty[lastId] || 2) + 1)
-      : Math.max(1, (difficulty[lastId] || 2) - 1);
+      ? Math.min(3, difficultyOf(last) + 1)
+      : Math.max(1, difficultyOf(last) - 1);
   const next = bank
     .filter((q) => !(q.id in answers))
     .sort(
       (a, b) =>
-        Math.abs((difficulty[a.id] || 2) - target) -
-        Math.abs((difficulty[b.id] || 2) - target),
+        Math.abs(difficultyOf(a) - target) - Math.abs(difficultyOf(b) - target),
     )[0];
   return {
     nextId: next?.id || null,
-    difficulty: next ? difficulty[next.id] || 2 : null,
+    difficulty: next ? difficultyOf(next) : null,
     basis:
       "Порядок вопросов уточняется по ответам; короткий тест не доказывает уровень освоения.",
   };
@@ -352,8 +363,8 @@ export function diagnose(
   answers: Record<string, number | null>,
   skipped: boolean,
   selfLevel: IntakeConfig["level"],
+  questions: Question[] = questionsFor(goal),
 ) {
-  const questions = questionsFor(goal);
   if (Object.keys(answers).some((id) => !questions.some((q) => q.id === id)))
     throw Error("В диагностике есть неизвестный вопрос.");
   if (!skipped && questions.some((q) => !(q.id in answers)))
@@ -371,7 +382,10 @@ export function diagnose(
   const details = skipped
     ? []
     : questions.map((q) => ({
+        id: q.id,
         area: q.area,
+        prompt: q.prompt,
+        concepts: q.concepts || [q.area],
         correct: answers[q.id] === q.correct,
         unknown: answers[q.id] === null,
         explanation: q.explanation,
@@ -381,9 +395,15 @@ export function diagnose(
   const level =
     skipped || !questions.length
       ? selfLevel
-      : score / questions.length >= 0.6
-        ? "intermediate"
-        : "beginner";
+      : questions.filter((q) => q.difficulty === 3).length >= 2 &&
+          questions
+            .filter((q) => q.difficulty === 3)
+            .every((q) => answers[q.id] === q.correct) &&
+          score / questions.length >= 0.85
+        ? "advanced"
+        : score / questions.length >= 0.6
+          ? "intermediate"
+          : "beginner";
   return {
     score,
     total: skipped ? 0 : questions.length,
@@ -391,7 +411,9 @@ export function diagnose(
     level,
     basis: skipped || !questions.length ? "self-report" : "diagnostic",
     details,
-    weakAreas: details.filter((d) => !d.correct).map((d) => d.area),
+    weakAreas: [
+      ...new Set(details.filter((d) => !d.correct).map((d) => d.area)),
+    ],
   };
 }
 export function assertCourseMatchesBrief(

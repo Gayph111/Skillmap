@@ -1,5 +1,9 @@
 import { z } from "zod";
 import {
+  diagnosticDraftSchema,
+  diagnosticReviewSchema,
+} from "./diagnostic-contract";
+import {
   registrySchema,
   consistencyReviewSchema,
   consistencyBundleSchema,
@@ -55,6 +59,8 @@ const activeQuestion = object({
   explanation: text,
 });
 export const codexOutputSchemas: Record<string, Schema> = {
+  diagnostic: z.toJSONSchema(diagnosticDraftSchema),
+  diagnostic_review: z.toJSONSchema(diagnosticReviewSchema),
   concept_registry: z.toJSONSchema(registrySchema),
   consistency_review: z.toJSONSchema(consistencyReviewSchema),
   consistency_repair: z.toJSONSchema(consistencyBundleSchema),

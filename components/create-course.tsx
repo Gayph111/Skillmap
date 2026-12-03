@@ -409,7 +409,9 @@ export function CreateCourse({
                 target.trim().length < 2
               }
             >
-              {busy ? "Готовим вопросы…" : "Далее: проверить знания"}
+              {busy
+                ? "ИИ готовит и проверяет 6 вопросов…"
+                : "Далее: проверить знания"}
               <ArrowRight size={17} />
             </button>
           </form>
@@ -429,7 +431,7 @@ export function CreateCourse({
                       questions.length) *
                     100
                   }
-                  label={`Проверено областей: ${Object.keys(answers).filter((id) => id !== question.id).length} из ${questions.length}`}
+                  label={`Пройдено вопросов: ${Object.keys(answers).filter((id) => id !== question.id).length} из ${questions.length}`}
                 />
                 <span className="eyebrow">{question.area}</span>
                 <h2
@@ -499,8 +501,9 @@ export function CreateCourse({
                   </button>
                 </div>
                 <p className="muted diagnostic-caption">
-                  Короткая проверка базовых знаний, а не полный экзаменационный
-                  вариант.
+                  6 вопросов, подготовленных ИИ под вашу цель. Следующий вопрос
+                  подбирается по сложности с учётом ответа. Это предварительная
+                  диагностика, а не полный экзаменационный вариант.
                 </p>
               </>
             ) : (
@@ -508,9 +511,9 @@ export function CreateCourse({
                 <Sparkles size={26} />
                 <h2>Начнём с вашей самооценки</h2>
                 <p>
-                  Для этой темы пока нет готового входного теста. Используем
-                  указанный вами уровень «{levelLabels[level]}». Первые задания
-                  в курсе помогут его уточнить.
+                  Вопросы не подготовлены. Вернитесь к цели, чтобы создать тест,
+                  или начните по самооценке «{levelLabels[level]}». Первые
+                  задания в курсе помогут уточнить уровень.
                 </p>
                 <button
                   className="button forest"
@@ -550,12 +553,12 @@ export function CreateCourse({
                   : "Диагностика пропущена · уровень по самооценке"}
               </strong>
               <p>
-                Точка старта:{" "}
+                Предварительная точка старта:{" "}
                 {levelLabels[result.diagnosis.level as IntakeConfig["level"]]}.{" "}
                 {result.diagnosis.weakAreas.length
                   ? `Уделим больше внимания: ${result.diagnosis.weakAreas.join(", ")}.`
                   : result.diagnosis.total
-                    ? "Основы знакомы — закрепим их практикой."
+                    ? "Проверенные темы знакомы — закрепим их практикой."
                     : "Начнём осторожно и уточним уровень в практике."}
               </p>
               <small>
@@ -566,11 +569,12 @@ export function CreateCourse({
               <details className="intake-extra">
                 <summary>Разобрать ответы</summary>
                 {result.diagnosis.details.map((d: Row) => (
-                  <div className="diagnostic-detail" key={d.area}>
+                  <div className="diagnostic-detail" key={d.id || d.area}>
                     <strong>
                       {d.correct ? "✓" : "○"} {d.area}
                       {d.unknown ? " · не знаю" : ""}
                     </strong>
+                    {d.prompt && <p>{d.prompt}</p>}
                     <p>{d.explanation}</p>
                   </div>
                 ))}
