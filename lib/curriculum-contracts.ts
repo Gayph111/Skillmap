@@ -295,18 +295,30 @@ export function validateBlueprint(
   );
   if (new Set(titles).size !== titles.length)
     errors.push("duplicate_lesson_title");
-  for (const lesson of lessons) {
+  const firstConceptPositions = new Map<string, number>();
+  for (const [index, lesson] of lessons.entries()) {
     for (const c of lesson.concepts)
       if (!conceptIds.has(c)) errors.push("unknown_concept:" + c);
+      else if (!firstConceptPositions.has(c)) firstConceptPositions.set(c, index);
     for (const p of lesson.prerequisites)
       if ((position.get(p) ?? Infinity) >= (position.get(lesson.id) ?? 0))
         errors.push("prerequisite_order:" + lesson.id + ":" + p);
   }
-  for (const concept of domain.concepts.filter((c) =>
-    ["foundation", "core"].includes(c.band),
-  ))
-    if (!lessons.some((l) => l.concepts.includes(concept.id)))
-      errors.push("uncovered_core_concept:" + concept.id);
+  for (const concept of domain.concepts) {
+    const first = firstConceptPositions.get(concept.id);
+    if (first === undefined) {
+      if (concept.band === "foundation" || concept.band === "core")
+        errors.push("uncovered_core_concept:" + concept.id);
+      continue;
+    }
+    for (const id of concept.prerequisites) {
+      const prerequisite = firstConceptPositions.get(id);
+      if (prerequisite === undefined)
+        errors.push(`unplanned_concept_prerequisite:${concept.id}:${id}`);
+      else if (prerequisite > first)
+        errors.push(`concept_prerequisite_order:${concept.id}:${id}`);
+    }
+  }
   for (const checkpoint of blueprint.checkpoints) {
     if (!blueprint.modules.some((m) => m.id === checkpoint.afterModule))
       errors.push("missing_checkpoint_module");

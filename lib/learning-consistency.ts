@@ -15,6 +15,7 @@ import {
 } from "./lce-contracts";
 import { generationBudget } from "./generation-budget";
 import { expressionValue } from "./artifact-runtime";
+import type { DomainMap } from "./curriculum-contracts";
 export const lceHash = (s: unknown) =>
   createHash("sha256")
     .update(typeof s === "string" ? s : JSON.stringify(s))
@@ -30,7 +31,11 @@ const explained = new Set([
   "MASTERED",
   "NEEDS_REVIEW",
 ]);
-export function registryErrors(concepts: CourseConcept[], lessons: Row[]) {
+type RegistryNode = Pick<
+  CourseConcept,
+  "id" | "firstLessonId" | "prerequisites" | "related"
+>;
+export function registryErrors(concepts: RegistryNode[], lessons: Row[]) {
   const issues: string[] = [],
     map = new Map(concepts.map((c) => [c.id, c])),
     positions = new Map(lessons.map((l) => [l.id, l.position]));
@@ -69,18 +74,25 @@ export function registryErrors(concepts: CourseConcept[], lessons: Row[]) {
 }
 export function plannedConcepts<
   T extends { id: string; prerequisites: string[]; related: string[] },
->(concepts: T[], lessons: { concepts: string[] }[]) {
-  const ids = new Set(lessons.flatMap((l) => l.concepts));
+>(concepts: T[], lessons: { id: string; concepts: string[] }[]) {
+  const firstLessons = new Map<string, string>();
+  for (const lesson of lessons)
+    for (const id of lesson.concepts)
+      if (!firstLessons.has(id)) firstLessons.set(id, lesson.id);
   return concepts
-    .filter((c) => ids.has(c.id))
+    .filter((c) => firstLessons.has(c.id))
     .map((c) => {
-      if (c.prerequisites.some((id) => !ids.has(id)))
+      if (c.prerequisites.some((id) => !firstLessons.has(id)))
         throw new HttpError(
           422,
           "В программе отсутствует урок обязательного предварительного понятия: " +
             c.id,
         );
-      return { ...c, related: c.related.filter((id) => ids.has(id)) };
+      return {
+        ...c,
+        related: c.related.filter((id) => id !== c.id && firstLessons.has(id)),
+        firstLessonId: firstLessons.get(c.id)!,
+      };
     });
 }
 export async function conceptsFor(db: DB, courseId: string) {
@@ -210,6 +222,9 @@ export async function buildRegistry(
   );
   let candidate: unknown = saved ? json(saved.candidate) : null;
   const previousReport = json(saved?.report);
+  const selected = input.selectedConcepts as RegistryNode[] | undefined;
+  const planned = new Map(selected?.map((c) => [c.id, c]));
+  const existing = (input.existingConcepts || []) as RegistryNode[];
   let feedback: unknown = [
     ...(previousReport.structuralErrors || []),
     ...(previousReport.violations || []).map((v: Row) => v.detail),
@@ -229,10 +244,20 @@ export async function buildRegistry(
             registrySchema,
           ),
     );
-    if (!input.selectedConcepts) {
-      const existingIds = new Set(
-        (input.existingConcepts || []).map((c: CourseConcept) => c.id),
-      );
+    if (selected) {
+      output.concepts = output.concepts.map((concept) => {
+        const node = planned.get(concept.id);
+        return node
+          ? {
+              ...concept,
+              prerequisites: node.prerequisites,
+              related: node.related,
+              firstLessonId: node.firstLessonId,
+            }
+          : concept;
+      });
+    } else {
+      const existingIds = new Set(existing.map((c) => c.id));
       output.concepts = output.concepts.filter((c) => !existingIds.has(c.id));
     }
     candidate = output;
@@ -251,17 +276,13 @@ export async function buildRegistry(
     );
     const lessons = (input.allLessons || input.lessons) as Row[];
     const errors = registryErrors(
-      [
-        ...((input.existingConcepts || []) as CourseConcept[]),
-        ...output.concepts,
-      ],
+      [...existing, ...output.concepts],
       lessons,
     );
-    if (input.selectedConcepts) {
-      const ids = input.selectedConcepts.map((c: Row) => c.id);
+    if (selected) {
       if (
-        ids.length !== output.concepts.length ||
-        output.concepts.some((c) => !ids.includes(c.id))
+        selected.length !== output.concepts.length ||
+        output.concepts.some((c) => !planned.has(c.id))
       )
         errors.push(
           "Реестр должен сохранить все идентификаторы текущей части карты.",
@@ -273,7 +294,8 @@ export async function buildRegistry(
         {
           kind: "registry",
           registry: output,
-          existingConcepts: input.existingConcepts || [],
+          existingConcepts: existing.filter((c) => "definition" in c),
+          plannedConcepts: existing.filter((c) => !("definition" in c)),
           lessonPlan: lessons,
           domain: input.domain,
           requestTimeoutMs: remaining(45000),
@@ -343,11 +365,12 @@ export async function ensureCourseConcepts(
           "SELECT blueprint FROM curriculum_versions WHERE course_id=? ORDER BY version DESC LIMIT 1",
           [courseId],
         ),
-        domain = json(version?.blueprint).domain;
+        domain = json(version?.blueprint).domain as DomainMap | undefined;
       const selectedConcepts = domain?.concepts
         ? plannedConcepts(
             domain.concepts,
             lessons.map((l) => ({
+              id: l.id,
               concepts: json(l.blueprint).concepts || [],
             })),
           )
@@ -370,19 +393,6 @@ export async function ensureCourseConcepts(
         concepts: json(l.blueprint).concepts,
         objective: json(l.blueprint).objective,
       }));
-      const seeds: CourseConcept[] = (selectedConcepts || []).map((c: Row) => ({
-        id: c.id,
-        title: c.title,
-        aliases: [],
-        definition: c.description,
-        simpleExplanation: c.description,
-        example: "Пример будет проверен при обработке этой части.",
-        prerequisites: c.prerequisites,
-        related: c.related,
-        firstLessonId: metadata.find((l) => l.concepts?.includes(c.id))!.id,
-        criteria: c.criteria,
-        difficulty: c.difficulty,
-      }));
       const size = selectedConcepts ? 8 : 2;
       const count = Math.ceil(
         (selectedConcepts?.length || lessons.length) / size,
@@ -403,7 +413,7 @@ export async function ensureCourseConcepts(
           selectedConcepts: selected,
           existingConcepts: [
             ...result,
-            ...seeds.filter(
+            ...(selectedConcepts || []).filter(
               (c) =>
                 !result.some((r) => r.id === c.id) &&
                 !selected?.some((r: Row) => r.id === c.id),

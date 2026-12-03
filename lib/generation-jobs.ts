@@ -31,6 +31,7 @@ import {
   lceHash,
   conceptEvent,
   plannedConcepts,
+  registryErrors,
 } from "./learning-consistency";
 import type { CourseConcept, ConsistencyBundle } from "./lce-contracts";
 const digest = (value: unknown) =>
@@ -263,6 +264,7 @@ export async function advanceGenerationJob(db: DB, userId: string, id: string) {
             };
           const skipRefine =
               job.stage === 6 &&
+              input.structuralIssues?.passed &&
               context.critic &&
               !reviewBlocking(context.critic),
             skipAssessment =
@@ -443,13 +445,7 @@ export async function advanceGenerationJob(db: DB, userId: string, id: string) {
                 assessment,
                 context.input.brief,
               );
-            if (!validation.passed)
-              throw new HttpError(
-                422,
-                "Структура программы не прошла проверку: " +
-                  validation.errors.slice(0, 8).join(", "),
-              );
-            if (reviewBlocking(output)) {
+            if (!validation.passed || reviewBlocking(output)) {
               await db.tx(async (tx) => {
                 const current = await lockJob(tx, id, userId);
                 if (current?.lease_token !== token)
@@ -471,7 +467,7 @@ export async function advanceGenerationJob(db: DB, userId: string, id: string) {
                     950 + used,
                     role,
                     digest(input),
-                    JSON.stringify(output),
+                    JSON.stringify({ ...output, structuralValidation: validation }),
                     "rejected",
                     Date.now() - start,
                     Date.now(),
@@ -513,7 +509,7 @@ export async function advanceGenerationJob(db: DB, userId: string, id: string) {
                       ],
                     );
                   await tx.run(
-                    "DELETE FROM generation_steps WHERE job_id=? AND (ordinal IN (6,7,8) OR (ordinal>=1700 AND ordinal<1800))",
+                    "DELETE FROM generation_steps WHERE job_id=? AND (ordinal IN (6,7,8) OR (ordinal>=1700 AND ordinal<1800) OR (ordinal>=2200 AND ordinal<2400))",
                     [id],
                   );
                   await tx.run(
@@ -528,7 +524,10 @@ export async function advanceGenerationJob(db: DB, userId: string, id: string) {
                   await tx.run(
                     "UPDATE generation_jobs SET status='failed',lease_token=NULL,lease_until=0,attempts=2,error_code=?,updated_at=? WHERE id=?",
                     [
-                      "Остались существенные замечания после двух проходов исправления. Требуется предметная проверка.",
+                      validation.passed
+                        ? "Остались существенные замечания после двух проходов исправления. Требуется предметная проверка."
+                        : "Структура программы не прошла проверку: " +
+                          validation.errors.slice(0, 4).join(", ").slice(0, 250),
                       Date.now(),
                       id,
                     ],
@@ -549,22 +548,13 @@ export async function advanceGenerationJob(db: DB, userId: string, id: string) {
               .flatMap((m) => m.lessons)
               .map((l, position) => ({ ...l, position }));
             const registryConcepts = plannedConcepts(domain.concepts, lessons);
-            const seeds: CourseConcept[] = registryConcepts.map((c) => ({
-              id: c.id,
-              title: c.title,
-              aliases: [],
-              definition: c.description,
-              simpleExplanation: c.description,
-              example: "Конкретный пример подготавливается по учебной цели.",
-              prerequisites: c.prerequisites,
-              related: c.related,
-              firstLessonId: lessons.find((l) => l.concepts.includes(c.id))!.id,
-              criteria: c.criteria,
-              difficulty: c.difficulty,
-            }));
+            const registryHash = digest({ registryConcepts, lessons });
             const chunks = await db.all(
-              "SELECT ordinal,output FROM generation_steps WHERE job_id=? AND ordinal>=2200 AND ordinal<2400 ORDER BY ordinal",
-              [job.id],
+              "SELECT ordinal,output FROM generation_steps WHERE job_id=? AND ordinal>=2200 AND ordinal<2400 AND input_hash=? ORDER BY ordinal",
+              [job.id, registryHash],
+            );
+            const registry: CourseConcept[] = chunks.flatMap(
+              (c) => json(c.output).concepts,
             );
             const size = 10,
               total = Math.ceil(registryConcepts.length / size);
@@ -573,7 +563,8 @@ export async function advanceGenerationJob(db: DB, userId: string, id: string) {
                   chunks.length * size,
                   (chunks.length + 1) * size,
                 ),
-                selectedIds = new Set(selected.map((c) => c.id));
+                selectedIds = new Set(selected.map((c) => c.id)),
+                checked = new Map(registry.map((c) => [c.id, c]));
               const concepts = await buildRegistry(
                 db,
                 userId,
@@ -582,37 +573,47 @@ export async function advanceGenerationJob(db: DB, userId: string, id: string) {
                   course: { title: blueprint.title, goal: context.input.goal },
                   lessons,
                   selectedConcepts: selected,
-                  existingConcepts: seeds.filter((c) => !selectedIds.has(c.id)),
+                  existingConcepts: registryConcepts
+                    .filter((c) => !selectedIds.has(c.id))
+                    .map((c) => checked.get(c.id) ?? c),
                 },
                 job.id,
               );
-              await db.run(
-                "INSERT INTO generation_steps(id,job_id,ordinal,role,input_hash,output,status,duration_ms,created_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(job_id,ordinal) DO NOTHING",
-                [
-                  randomUUID(),
-                  job.id,
-                  2200 + chunks.length,
-                  "concept_registry",
-                  digest(selected),
-                  JSON.stringify({ concepts }),
-                  "completed",
-                  Date.now() - start,
-                  Date.now(),
-                ],
-              );
-              chunks.push({ output: JSON.stringify({ concepts }) });
-              if (chunks.length < total) {
-                await db.run(
-                  "UPDATE generation_jobs SET status='pending',lease_token=NULL,lease_until=0,attempts=0,error_code=NULL,updated_at=? WHERE id=? AND lease_token=?",
-                  [Date.now(), id, token],
+              const hasMore = chunks.length + 1 < total;
+              await db.tx(async (tx) => {
+                const current = await lockJob(tx, id, userId);
+                if (current?.lease_token !== token || current.status !== "running")
+                  throw new HttpError(409, "Сохранённый этап уже изменён.");
+                await tx.run(
+                  "INSERT INTO generation_steps(id,job_id,ordinal,role,input_hash,output,status,duration_ms,created_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(job_id,ordinal) DO UPDATE SET input_hash=excluded.input_hash,output=excluded.output,duration_ms=excluded.duration_ms,created_at=excluded.created_at",
+                  [
+                    randomUUID(),
+                    job.id,
+                    2200 + chunks.length,
+                    "concept_registry",
+                    registryHash,
+                    JSON.stringify({ concepts }),
+                    "completed",
+                    Date.now() - start,
+                    Date.now(),
+                  ],
                 );
-                return generationJobView(db, userId, id);
-              }
+                if (hasMore)
+                  await tx.run(
+                    "UPDATE generation_jobs SET status='pending',lease_token=NULL,lease_until=0,attempts=0,error_code=NULL,updated_at=? WHERE id=?",
+                    [Date.now(), id],
+                  );
+              });
+              if (hasMore) return generationJobView(db, userId, id);
+              registry.push(...concepts);
             }
+            const errors = registryErrors(registry, lessons);
+            if (errors.length)
+              throw new HttpError(422, errors.slice(0, 5).join(" "));
             output = {
               ...output,
               structuralValidation: validation,
-              conceptRegistry: chunks.flatMap((c) => json(c.output).concepts),
+              conceptRegistry: registry,
             };
           }
         } else {

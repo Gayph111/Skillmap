@@ -6,6 +6,10 @@ import type { DB } from "../lib/db";
 import { migrate } from "../lib/migrations";
 import { DemoAIProvider } from "../lib/ai";
 import {
+  advanceGenerationJob,
+  createGenerationJob,
+} from "../lib/generation-jobs";
+import {
   registryErrors,
   buildRegistry,
   plannedConcepts,
@@ -609,17 +613,187 @@ test("Optional unplanned domain nodes do not crash registry placement; missing r
     { id: "core", prerequisites: [], related: ["optional"] },
     { id: "optional", prerequisites: [], related: [] },
   ];
-  assert.deepEqual(plannedConcepts(nodes, [{ concepts: ["core"] }]), [
-    { id: "core", prerequisites: [], related: [] },
+  assert.deepEqual(plannedConcepts(nodes, [{ id: "lesson", concepts: ["core"] }]), [
+    { id: "core", prerequisites: [], related: [], firstLessonId: "lesson" },
   ]);
   assert.throws(
     () =>
       plannedConcepts(
         [{ ...nodes[0], prerequisites: ["optional"] }, nodes[1]],
-        [{ concepts: ["core"] }],
+        [{ id: "lesson", concepts: ["core"] }],
       ),
     /предварительного понятия/,
   );
+});
+
+test("Stage eight repairs prerequisite order, then checks each registry part against the saved plan", async () => {
+  const f = await fixture();
+  const complete = DemoAIProvider.prototype.complete;
+  try {
+    const subject = "Основы арифметики";
+    const criteria = ["Решить пример"];
+    const concepts = Array.from({ length: 11 }, (_, i) => ({
+      id: `concept-${i}`,
+      title: `Понятие ${i}`,
+      description: `Описание понятия ${i}`,
+      band: "core",
+      prerequisites: i === 1 ? ["concept-0"] : [],
+      related: i === 0 ? ["concept-10"] : [],
+      difficulty: 0.3,
+      criteria,
+    }));
+    const lessons = concepts.map((c, i) => ({
+      id: `lesson-${i}`,
+      title: c.title,
+      kind: "theory",
+      concepts: [c.id],
+      prerequisites: [],
+      objective: c.description,
+      criteria,
+      minutes: 5,
+      difficulty: c.difficulty,
+    }));
+    const blueprint = {
+      title: subject,
+      description: "Практика арифметики",
+      domain: subject,
+      estimatedHours: 1,
+      modules: [{ id: "module", title: subject, objective: subject, lessons }],
+      checkpoints: [
+        { afterModule: "module", objective: subject, concepts: ["concept-0"] },
+      ],
+      finalProject: { description: "Решить задачу", criteria },
+    };
+    const reversed = {
+      ...blueprint,
+      modules: [{ ...blueprint.modules[0], lessons: [...lessons].reverse() }],
+    };
+    const assessment = {
+      lessons: lessons.map((l) => ({
+        lessonId: l.id,
+        format: "number",
+        independentCheck: "Вычислить результат",
+        rubric: criteria,
+      })),
+      finalAssessment: {
+        objectives: ["Сложить числа", "Вычесть числа"],
+        rubric: ["Сумма верна", "Разность верна"],
+      },
+    };
+    const review = {
+      verdict: "accept",
+      issues: [],
+      summary: "Проверено",
+      expertReviewRequired: true,
+    };
+    const job = await createGenerationJob(f.db, "a", "curriculum", {
+      goal: subject,
+    });
+    const intent = {
+      domain: subject,
+      scope: subject,
+      scopeType: "targeted",
+      objective: subject,
+      startLevel: "Начальный",
+      targetLevel: "Базовый",
+      depth: "standard",
+      audience: "Школьники",
+      prerequisites: [],
+      outcomes: assessment.finalAssessment.objectives,
+      estimatedHours: 1,
+    };
+    const steps = {
+      0: intent,
+      1: { domain: subject, boundaries: [subject], excluded: [], concepts },
+      3: reversed,
+      4: assessment,
+      5: review,
+      6: reversed,
+      7: assessment,
+    };
+    for (const [ordinal, output] of Object.entries(steps))
+      await f.db.run(
+        "INSERT INTO generation_steps(id,job_id,ordinal,role,input_hash,output,status,duration_ms,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+        [
+          `step-${ordinal}`,
+          job.id,
+          Number(ordinal),
+          "fixture",
+          "fixture",
+          JSON.stringify(output),
+          "completed",
+          0,
+          Date.now(),
+        ],
+      );
+    await f.db.run("UPDATE generation_jobs SET stage=8 WHERE id=?", [job.id]);
+
+    let registryReviews = 0;
+    DemoAIProvider.prototype.complete = async function (role, data) {
+      if (role === "curriculum_verifier") return JSON.stringify(review);
+      if (role === "curriculum_refiner") {
+        assert.ok(
+          data.structuralIssues.errors.includes(
+            "concept_prerequisite_order:concept-1:concept-0",
+          ),
+        );
+        return JSON.stringify(blueprint);
+      }
+      if (role === "curriculum_assessment") {
+        const selected = new Set(data.lessons.map((l: { id: string }) => l.id));
+        return JSON.stringify({
+          ...assessment,
+          lessons: assessment.lessons.filter((a) => selected.has(a.lessonId)),
+        });
+      }
+      const output = await complete.call(this, role, data);
+      if (role === "concept_registry") {
+        const draft = JSON.parse(output);
+        Object.assign(draft.concepts[0], {
+          firstLessonId: "missing-lesson",
+          prerequisites: ["unknown-concept"],
+          related: [],
+          example: "Например, 2 + 3 = 5.",
+        });
+        return JSON.stringify(draft);
+      }
+      if (role === "consistency_review" && data.kind === "registry") {
+        registryReviews++;
+        if (registryReviews === 1) {
+          assert.deepEqual(data.existingConcepts, []);
+          assert.deepEqual(data.plannedConcepts.map((c: { id: string }) => c.id), ["concept-10"]);
+          assert.equal(data.plannedConcepts[0].example, undefined);
+        } else {
+          assert.deepEqual(data.plannedConcepts, []);
+          assert.equal(data.existingConcepts[0].example, "Например, 2 + 3 = 5.");
+        }
+      }
+      return output;
+    };
+
+    const refine = await advanceGenerationJob(f.db, "a", job.id);
+    assert.equal(refine.stage, 6);
+    assert.equal(registryReviews, 0);
+    assert.equal((await advanceGenerationJob(f.db, "a", job.id)).stage, 7);
+    assert.equal((await advanceGenerationJob(f.db, "a", job.id)).stage, 7);
+    assert.equal((await advanceGenerationJob(f.db, "a", job.id)).stage, 8);
+    const first = await advanceGenerationJob(f.db, "a", job.id);
+    assert.equal(first.status, "pending");
+    assert.equal(first.stage, 8);
+    assert.equal(registryReviews, 1);
+    const result = await advanceGenerationJob(f.db, "a", job.id);
+    assert.equal(result.status, "review");
+    assert.equal(result.stage, 9);
+    assert.equal(registryReviews, 2);
+    const registry = result.result.blueprint.conceptRegistry;
+    assert.equal(registry.length, 11);
+    assert.deepEqual(registry[0].related, ["concept-10"]);
+    assert.deepEqual(registry[0].prerequisites, []);
+    assert.equal(registry[0].firstLessonId, "lesson-0");
+  } finally {
+    DemoAIProvider.prototype.complete = complete;
+    f.close();
+  }
 });
 
 test("A timed-out registry review resumes its persisted candidate without another generation", async () => {
