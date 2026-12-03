@@ -37,7 +37,11 @@ export async function api(
       headers: body === undefined ? {} : { "Content-Type": "application/json" },
       body: body === undefined ? undefined : JSON.stringify(body),
     });
-    const data = await r.json();
+    const data = await r.json().catch((error: unknown) => {
+      if (r.status === 504)
+        throw new Error("Сервер не успел ответить. Сохранённая работа доступна.");
+      throw error;
+    });
     if (r.status === 425 && body === undefined) {
       onProgress?.(data.error);
       await new Promise((resolve) => setTimeout(resolve, 1500));

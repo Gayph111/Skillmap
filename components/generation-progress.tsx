@@ -13,6 +13,17 @@ const stages = [
   "Уточнение проверочных заданий",
   "Итоговая проверка и реестр понятий",
 ];
+const timeoutPhases: Record<string, string> = {
+  curriculum_final_assessment: "при подготовке итоговой рубрики",
+  curriculum_verifier: "при итоговой проверке программы",
+  concept_registry: "при подготовке реестра понятий",
+  consistency_review: "при проверке определений реестра",
+};
+function timedOut(code: unknown) {
+  return (
+    typeof code === "string" && (code === "timeout" || code.startsWith("timeout:"))
+  );
+}
 export function GenerationProgress({
   jobId,
   onComplete,
@@ -40,30 +51,46 @@ export function GenerationProgress({
       return;
     }
     if (!["pending", "running"].includes(job.status)) return;
+    const pendingJob = job;
     let live = true;
-    const timer = setTimeout(
-      async () => {
-        if (pending.current) return;
-        pending.current = true;
-        try {
-          const next =
-            job.status === "pending" || job.leaseUntil < Date.now()
-              ? await api("generation/" + jobId, { action: "advance" })
-              : await api("generation/" + jobId);
-          if (live) {
-            setJob(next);
-            setError("");
-          }
-        } catch (e) {
-          if (live) {
-            setError((e as Error).message);
-            setJob(await api("generation/" + jobId).catch(() => job));
-          }
-        } finally {
-          pending.current = false;
+    let timer: ReturnType<typeof setTimeout>;
+    async function poll() {
+      if (!live) return;
+      if (pending.current) {
+        timer = setTimeout(poll, 4000);
+        return;
+      }
+      pending.current = true;
+      try {
+        const next =
+          pendingJob.status === "pending" || pendingJob.leaseUntil < Date.now()
+            ? await api("generation/" + jobId, { action: "advance" })
+            : await api("generation/" + jobId);
+        if (live) {
+          setJob(next);
+          setError("");
         }
-      },
-      job.status === "running" || job.errorCode === "capacity" ? 4000 : 600,
+      } catch (e) {
+        if (live) {
+          const current = await api("generation/" + jobId).catch(() => null);
+          if (!live) return;
+          if (current) {
+            setJob(current);
+            setError("");
+          } else {
+            setError((e as Error).message);
+            timer = setTimeout(poll, 4000);
+          }
+        }
+      } finally {
+        pending.current = false;
+      }
+    }
+    timer = setTimeout(
+      poll,
+      job.status === "running" || job.errorCode === "capacity" || timedOut(job.errorCode)
+        ? 4000
+        : 600,
     );
     return () => {
       live = false;
@@ -94,6 +121,7 @@ export function GenerationProgress({
     return <p role="status">{error || "Открываем сохранённое задание…"}</p>;
   const blueprint = job.result?.blueprint,
     plan = blueprint?.plan,
+    timeout = timedOut(job.errorCode),
     reviewedSteps = job.steps.filter(
       (s: Row) => s.output?.issues || s.output?.review,
     );
@@ -166,7 +194,19 @@ export function GenerationProgress({
         ))}
       </details>
       {job.registryRepairing && <p role="status">{job.errorCode}</p>}
-      {job.errorCode && !job.registryRepairing && (
+      {timeout && (
+        <p
+          className={job.status === "failed" ? "error" : "muted"}
+          role={job.status === "failed" ? "alert" : "status"}
+        >
+          ИИ не успел ответить{" "}
+          {timeoutPhases[job.errorCode.split(":")[1]] || "на текущем этапе"}.
+          {job.status === "failed"
+            ? " Завершённые части сохранены."
+            : " Продолжаем с сохранённой работы."}
+        </p>
+      )}
+      {job.errorCode && !job.registryRepairing && !timeout && (
         <p className="error" role="alert">
           {job.errorCode === "capacity"
             ? "Ожидаем свободный запрос к ИИ."

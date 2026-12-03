@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { CompatibleAIProvider } from "../lib/ai";
+import { GatewayError } from "../lib/ai-gateway";
 async function mocked(
   run: (requests: any[]) => Promise<void>,
   rejectSchema = false,
@@ -108,3 +109,11 @@ test("Native JSON Schema rejection falls back to a valid JSON object request", (
     assert.equal(requests[1].text.format.type, "json_object");
     assert.match(requests[1].input, /json/i);
   }, true));
+test("An upstream 504 is reported as an AI timeout", () =>
+  mocked(async () => {
+    globalThis.fetch = async () => Response.json({ error: { message: "Gateway Timeout" } }, { status: 504 });
+    await assert.rejects(
+      new CompatibleAIProvider().complete("curriculum_verifier", {}, true),
+      (error: unknown) => error instanceof GatewayError && error.code === "timeout",
+    );
+  }));

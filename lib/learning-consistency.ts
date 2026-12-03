@@ -229,6 +229,11 @@ export class RegistryReviewError extends HttpError {
     super(422, registryFailure);
   }
 }
+export class RegistryDraftReady extends HttpError {
+  constructor() {
+    super(425, "Черновик части реестра сохранён. Начинаем проверку определений…");
+  }
+}
 
 type RegistryReport = Partial<ConsistencyReview> & { structuralErrors?: string[] };
 function registryFeedback(report: RegistryReport) {
@@ -269,6 +274,7 @@ export async function buildRegistry(
   userId: string,
   input: Row,
   jobId?: string,
+  onReview?: () => void,
 ) {
   const remaining = generationBudget(),
     started = Date.now();
@@ -335,6 +341,7 @@ export async function buildRegistry(
           started,
           jobId,
         );
+    if (jobId && !resume) throw new RegistryDraftReady();
     const lessons = (input.allLessons || input.lessons) as Row[];
     const errors = registryErrors(
       [...existing, ...output.concepts],
@@ -349,6 +356,7 @@ export async function buildRegistry(
           "Реестр должен сохранить все идентификаторы текущей части карты.",
         );
     }
+    onReview?.();
     const judgment = consistencyReviewSchema.parse(
       await ai(
         "consistency_review",
@@ -359,7 +367,7 @@ export async function buildRegistry(
           plannedConcepts: existing.filter((c) => !("definition" in c)),
           lessonPlan: lessons,
           domain: input.domain,
-          requestTimeoutMs: remaining(45000),
+          requestTimeoutMs: remaining(jobId ? 120000 : 45000),
         },
         consistencyReviewSchema,
       ),

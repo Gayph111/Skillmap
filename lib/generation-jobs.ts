@@ -5,7 +5,7 @@ import { json, type DB } from "./db";
 import type { Row } from "./types";
 import { HttpError } from "./auth";
 import { GatewayError } from "./ai-gateway";
-import { aiWithFallback, type Role } from "./ai";
+import { aiWithFallback, isAITimeout, type Role } from "./ai";
 import { withOperation } from "./operation-context";
 import { recordTrace } from "./system-traces";
 import {
@@ -34,6 +34,7 @@ import {
   conceptEvent,
   plannedConcepts,
   registryErrors,
+  RegistryDraftReady,
   RegistryReviewError,
   registryContinuing,
   registryFailure,
@@ -47,6 +48,7 @@ const finalReviewFailure =
 const invalidCurriculumStructure = "Структура программы не прошла проверку: ";
 const approvedCurriculumReviewOrdinal = 2199;
 const registryAttemptLimit = 6;
+const timeoutAttemptLimit = 4;
 const finalAssessmentRole = "curriculum_final_assessment";
 function canRetryCurriculumRefinement(job: Row) {
   return (
@@ -343,6 +345,7 @@ export async function advanceGenerationJob(db: DB, userId: string, id: string) {
       const start = Date.now();
       let role: Role = "curriculum_intent";
       let stepStatus = "completed";
+      let registryReviewStarted = false;
       try {
         const context = await contextFor(db, job);
         let output: Row, input: Row;
@@ -790,6 +793,9 @@ export async function advanceGenerationJob(db: DB, userId: string, id: string) {
                     .map((c) => checked.get(c.id) ?? c),
                 },
                 job.id,
+                () => {
+                  registryReviewStarted = true;
+                },
               );
               role = stage[0];
               const hasMore = chunks.length + 1 < total;
@@ -997,6 +1003,13 @@ export async function advanceGenerationJob(db: DB, userId: string, id: string) {
             );
         });
       } catch (e) {
+        if (e instanceof RegistryDraftReady) {
+          await db.run(
+            "UPDATE generation_jobs SET status='pending',lease_token=NULL,lease_until=0,error_code=NULL,attempts=?,updated_at=? WHERE id=? AND lease_token=?",
+            [Math.max(0, job.attempts - 1), Date.now(), id, token],
+          );
+          return generationJobView(db, userId, id);
+        }
         if (e instanceof AIContractError)
           await db.run(
             "INSERT INTO generation_candidates(id,job_id,stage,role,attempt,candidate,issues,created_at) VALUES(?,?,?,?,?,?,?,?)",
@@ -1011,28 +1024,35 @@ export async function advanceGenerationJob(db: DB, userId: string, id: string) {
               Date.now(),
             ],
           );
-        const capacity = e instanceof GatewayError && e.code === "capacity",
+        const registryPhase = role === "concept_registry",
+          failedRole = registryPhase && registryReviewStarted ? "consistency_review" : role,
+          capacity = e instanceof GatewayError && e.code === "capacity",
+          timeout = isAITimeout(e) || (e instanceof HttpError && e.status === 504),
+          retryTimeout =
+            timeout && job.attempts < (registryPhase ? registryAttemptLimit : timeoutAttemptLimit),
           retryRegistry =
-            role === "concept_registry" &&
+            registryPhase &&
             e instanceof RegistryReviewError &&
             job.attempts < registryAttemptLimit,
           code =
             retryRegistry
               ? registryContinuing
-              : e instanceof AIContractError
-                ? e.code
-                : e instanceof GatewayError
-                  ? e.code
-                  : e instanceof HttpError
-                    ? e.message.slice(0, 350)
-                    : e instanceof z.ZodError
-                      ? "schema_validation_failed"
-                      : "generation_failed";
+              : timeout
+                ? `timeout:${failedRole}`
+                : e instanceof AIContractError
+                    ? e.code
+                    : e instanceof GatewayError
+                      ? e.code
+                      : e instanceof HttpError
+                        ? e.message.slice(0, 350)
+                        : e instanceof z.ZodError
+                          ? "schema_validation_failed"
+                          : "generation_failed";
         await db.tx(async (tx) => {
           await tx.run(
             "UPDATE generation_jobs SET status=?,lease_token=NULL,lease_until=0,error_code=?,attempts=?,updated_at=? WHERE id=? AND lease_token=?",
             [
-              capacity || retryRegistry || job.attempts < 2 ? "pending" : "failed",
+              capacity || retryRegistry || retryTimeout || job.attempts < 2 ? "pending" : "failed",
               code,
               capacity ? Math.max(0, job.attempts - 1) : job.attempts,
               Date.now(),
@@ -1043,10 +1063,10 @@ export async function advanceGenerationJob(db: DB, userId: string, id: string) {
           await recordTrace(
             tx,
             "Verification Engine",
-            role,
+            failedRole,
             "failed",
             { stage: job.stage },
-            { errorCode: capacity ? "capacity" : "stage_not_applied" },
+            { errorCode: capacity ? "capacity" : timeout ? "timeout" : "stage_not_applied" },
             Date.now() - start,
           );
         });

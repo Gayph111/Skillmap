@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import type { DB } from "../lib/db";
 import { migrate } from "../lib/migrations";
 import { DemoAIProvider } from "../lib/ai";
+import { GatewayError } from "../lib/ai-gateway";
 import {
   advanceGenerationJob,
   createGenerationJob,
@@ -741,9 +742,11 @@ test("Stage eight repairs plan order, resumes an exhausted assessment review, an
     await f.db.run("UPDATE generation_jobs SET stage=8 WHERE id=?", [job.id]);
 
     let curriculumReviews = 0;
+    let registryGenerations = 0;
     let registryReviews = 0;
     let repairAssessment = false;
     let repairRegistry = false;
+    let registryReviewSlow = false;
     const example = "Например, к 2 прибавляем 3: 2 + 3 = 5.";
     const registryViolation = {
       code: "missing_example",
@@ -805,6 +808,7 @@ test("Stage eight repairs plan order, resumes an exhausted assessment review, an
       }
       const output = await complete.call(this, role, data);
       if (role === "concept_registry") {
+        registryGenerations++;
         const draft = JSON.parse(output);
         const repair = repairRegistry && draft.concepts[0].id === "concept-0";
         if (repair) assert.deepEqual(data.feedback.violations, [registryViolation]);
@@ -817,6 +821,8 @@ test("Stage eight repairs plan order, resumes an exhausted assessment review, an
         return JSON.stringify(draft);
       }
       if (role === "consistency_review" && data.kind === "registry") {
+        assert.ok(data.requestTimeoutMs > 45000);
+        if (registryReviewSlow) throw new GatewayError("timeout", 504, "Review timed out");
         registryReviews++;
         if (data.registry.concepts[0].id === "concept-0") {
           assert.deepEqual(data.existingConcepts, []);
@@ -871,6 +877,10 @@ test("Stage eight repairs plan order, resumes an exhausted assessment review, an
     assert.equal(registryReviews, 0);
     const savedReviewCount = curriculumReviews;
     for (let attempt = 1; attempt <= 6; attempt++) {
+      const draft = await advanceGenerationJob(f.db, "a", job.id);
+      assert.equal(draft.stage, 8);
+      assert.equal(draft.status, "pending");
+      assert.equal(registryReviews, attempt - 1);
       const state = await advanceGenerationJob(f.db, "a", job.id);
       assert.equal(state.stage, 8);
       assert.equal(state.status, attempt < 6 ? "pending" : "failed");
@@ -884,10 +894,25 @@ test("Stage eight repairs plan order, resumes an exhausted assessment review, an
     assert.equal(retryRegistry.stage, 8);
     assert.equal(retryRegistry.status, "pending");
     repairRegistry = true;
+    const draft = await advanceGenerationJob(f.db, "a", job.id);
+    assert.equal(draft.status, "pending");
+    assert.equal(registryReviews, 6);
+    const savedGenerations = registryGenerations;
+    registryReviewSlow = true;
+    for (let attempt = 0; attempt < 2; attempt++) {
+      const timedOut = await advanceGenerationJob(f.db, "a", job.id);
+      assert.equal(timedOut.status, "pending");
+      assert.equal(timedOut.stage, 8);
+      assert.equal(timedOut.errorCode, "timeout:consistency_review");
+      assert.equal(registryGenerations, savedGenerations);
+    }
+    registryReviewSlow = false;
     const first = await advanceGenerationJob(f.db, "a", job.id);
     assert.equal(first.status, "pending");
     assert.equal(first.stage, 8);
     assert.equal(registryReviews, 7);
+    assert.equal(registryGenerations, savedGenerations);
+    assert.equal((await advanceGenerationJob(f.db, "a", job.id)).stage, 8);
     const result = await advanceGenerationJob(f.db, "a", job.id);
     assert.equal(result.status, "review");
     assert.equal(result.stage, 9);
