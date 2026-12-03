@@ -264,7 +264,7 @@ export async function redesignPersonalInterface(
     }
   throw new HttpError(
     422,
-    "Оформление требует исправления: " + feedback.join(" ").slice(0, 400),
+    "DidApt не смог завершить новое оформление. Прежний дизайн сохранён. Повторите запрос — движок подготовит исправленный вариант.",
   );
 }
 export async function createPersonalComponent(

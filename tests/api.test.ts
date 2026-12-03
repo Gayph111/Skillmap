@@ -84,7 +84,7 @@ test("Full learning flow, security boundaries, adaptation and rollback", async (
   );
   const completion = await request(
     "complete",
-    { lessonId: "python-l0", duration: 180 },
+    { lessonId: "python-l0", duration: 180.645 },
     cookie,
   );
   assert.equal(completion.data.progress, 10);

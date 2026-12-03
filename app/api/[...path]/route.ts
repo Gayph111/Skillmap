@@ -1,3 +1,4 @@
+import {completeLesson} from "@/lib/lesson-completion";
 import { generateDiagnostic, storedQuestions } from "@/lib/diagnostic";
 import { diagramsForLesson } from "@/lib/learning-diagram";
 import { topicSupport } from "@/lib/topic-support";
@@ -81,7 +82,6 @@ import {
   prepareExperience,
   studyAction,
   boardView,
-  saveBoardCard,
   activeExercise,
 } from "@/lib/study-service";
 import { repairComponent } from "@/lib/repair";
@@ -1146,96 +1146,7 @@ async function postRoute(request: Request, context: Context) {
         .parse(input);
       return respond(await attempt(user.id, a));
     }
-    if (p[0] === "complete") {
-      const a = z
-        .object({
-          lessonId: z.string().max(100),
-          duration: z.number().min(0).max(7200),
-        })
-        .parse(input);
-      const lesson = await accessibleLesson(db, a.lessonId, user.id);
-      await requireUnlocked(db, lesson, user.id);
-      const passed = await db.get(
-        "SELECT a.id FROM exercise_attempts a JOIN exercises e ON e.id=a.exercise_id WHERE a.user_id=? AND e.lesson_id=? AND a.score>=0.6 AND (e.phase IS NULL OR e.phase='control') AND (e.id NOT LIKE 'active-%' OR e.id LIKE 'active-transfer-%')",
-        [user.id, lesson.id],
-      );
-      if (!passed)
-        throw new HttpError(409, "Complete a practice check before moving on.");
-      await db.tx(async (tx) => {
-        await enroll(tx, user.id, lesson.course_id);
-        const existing = await tx.get(
-          "SELECT lesson_id FROM lesson_progress WHERE user_id=? AND lesson_id=?",
-          [user.id, lesson.id],
-        );
-        if (!existing) {
-          await tx.run(
-            "INSERT INTO lesson_progress(user_id,lesson_id,completed_at) VALUES(?,?,?)",
-            [user.id, lesson.id, Date.now()],
-          );
-          await serverEvent(tx, user.id, lesson, "activity_completed", {
-            duration_seconds: Math.min(a.duration, 1800),
-          });
-          const profile = await tx.get(
-            "SELECT timezone FROM profiles WHERE user_id=?",
-            [user.id],
-          );
-          const fmt = new Intl.DateTimeFormat("en-CA", {
-            timeZone: profile?.timezone || "Asia/Yakutsk",
-          });
-          const today = fmt.format(Date.now()),
-            yesterday = fmt.format(Date.now() - 86400000);
-          const u = await tx.get(
-            "SELECT last_active,streak FROM users WHERE id=?",
-            [user.id],
-          );
-          const streak =
-            u?.last_active === today
-              ? u.streak
-              : u?.last_active === yesterday
-                ? u.streak + 1
-                : 1;
-          await tx.run(
-            "UPDATE users SET xp=xp+30,streak=?,last_active=? WHERE id=?",
-            [streak, today, user.id],
-          );
-          await tx.run(
-            "INSERT INTO learning_sessions(id,user_id,lesson_id,duration,created_at) VALUES(?,?,?,?,?)",
-            [
-              randomUUID(),
-              user.id,
-              lesson.id,
-              Math.min(a.duration, 1800),
-              Date.now(),
-            ],
-          );
-          const count = await tx.get(
-            "SELECT COUNT(*) AS n FROM lesson_progress WHERE user_id=?",
-            [user.id],
-          );
-          const awards = await tx.all(
-            "SELECT id FROM achievements WHERE threshold<=?",
-            [count?.n],
-          );
-          for (const award of awards)
-            await tx.run(
-              "INSERT INTO user_achievements(user_id,achievement_id,earned_at) VALUES(?,?,?) ON CONFLICT(user_id,achievement_id) DO NOTHING",
-              [user.id, award.id, Date.now()],
-            );
-        }
-        await saveBoardCard(
-          tx,
-          user.id,
-          lesson,
-          existing
-            ? (await tx.get(
-                "SELECT completed_at FROM lesson_progress WHERE user_id=? AND lesson_id=?",
-                [user.id, lesson.id],
-              ))!.completed_at
-            : Date.now(),
-        );
-      });
-      return respond(await courseView(db, lesson.course_id, user.id));
-    }
+    if (p[0] === "complete") return respond(await completeLesson(db,user.id,input));
     if (p[0] === "practice") {
       const a = z
         .object({

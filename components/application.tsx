@@ -1018,7 +1018,7 @@ function LessonPage({
     try {
       const updated = await api("complete", {
         lessonId,
-        duration: (Date.now() - started.current) / 1000,
+        duration: Math.max(0, Math.floor((Date.now() - started.current) / 1000)),
       });
       const current = updated.lessons.findIndex((l: Row) => l.id === lessonId);
       const next = updated.lessons

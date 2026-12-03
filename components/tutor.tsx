@@ -175,7 +175,7 @@ export function Tutor({
             </div>
           </div>
         )}
-        {shown.map((m) => (
+        {shown.map((m, messageIndex) => (
           <div key={m.id} className={"chat-message " + m.role}>
             <span className="message-label">
               {m.role === "user"
@@ -185,6 +185,7 @@ export function Tutor({
                   : "Наставник SkillMap"}
             </span>
             <RichText>{m.content}</RichText>
+            {m.actions?.some((action:Row)=>action.status==="failed")&&<button className="button quiet" disabled={busy} onClick={()=>{const original=shown.slice(0,messageIndex).reverse().find(item=>item.role==="user");if(original)void send(original.content);}}>Повторить запрос</button>}
             {m.actions?.map((a: Row, i: number) => (
               <div className="assistant-action" key={i}>
                 <span>
