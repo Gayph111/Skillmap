@@ -107,6 +107,30 @@ test("Login upgrade preserves private progress, hashes passwords and rejects dup
     signInAccount(db, { login: "new.learner", password: "wrong" }),
   );
 });
+test("Registry generation and review retries bypass the raw response cache", async () => {
+  const db = await database();
+  const userId = await newUser(
+    db,
+    randomUUID() + "@example.invalid",
+    "Тест",
+    "test-password",
+  );
+  for (const role of ["concept_registry", "consistency_review"]) {
+    let attempts = 0;
+    const request = () =>
+      withOperation({ userId }, () =>
+        throughAIGateway(role, { kind: "registry" }, true, async () => ({
+          content: JSON.stringify({ attempt: ++attempts }),
+          provider: "fixture",
+        })),
+      );
+    const first = await request();
+    const second = await request();
+    assert.equal(attempts, 2);
+    assert.notEqual(first.content, second.content);
+  }
+});
+
 test("Invalid AI contracts are not cached; a valid retry is cached and isolated", async () => {
   const db = await database(),
     id = await newUser(

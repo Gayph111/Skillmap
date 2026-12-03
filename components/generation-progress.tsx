@@ -165,7 +165,8 @@ export function GenerationProgress({
           </div>
         ))}
       </details>
-      {job.errorCode && (
+      {job.registryRepairing && <p role="status">{job.errorCode}</p>}
+      {job.errorCode && !job.registryRepairing && (
         <p className="error" role="alert">
           {job.errorCode === "capacity"
             ? "Ожидаем свободный запрос к ИИ."
@@ -175,6 +176,19 @@ export function GenerationProgress({
                 ? "ИИ вернул поля, не соответствующие формату этапа. Повторите исправление: предыдущая работа сохранена."
                 : job.errorCode}
         </p>
+      )}
+      {job.registryIssues?.length > 0 && (
+        <details open={job.status === "failed" || undefined}>
+          <summary>Замечания к реестру понятий</summary>
+          <ul>
+            {job.registryIssues.map((issue: Row, index: number) => (
+              <li key={index}>
+                {issue.target && <strong>{issue.target}. </strong>}
+                {issue.message}
+              </li>
+            ))}
+          </ul>
+        </details>
       )}
       {reviewedSteps.length > 0 && (
         <details open={job.retryRefinement || undefined}>

@@ -740,10 +740,20 @@ test("Stage eight repairs plan order, resumes an exhausted assessment review, an
       );
     await f.db.run("UPDATE generation_jobs SET stage=8 WHERE id=?", [job.id]);
 
+    let curriculumReviews = 0;
     let registryReviews = 0;
     let repairAssessment = false;
+    let repairRegistry = false;
+    const example = "Например, к 2 прибавляем 3: 2 + 3 = 5.";
+    const registryViolation = {
+      code: "missing_example",
+      target: "example",
+      conceptIds: ["concept-0"],
+      detail: "Покажите действие и его результат на числах.",
+    };
     DemoAIProvider.prototype.complete = async function (role, data) {
       if (role === "curriculum_verifier") {
+        curriculumReviews++;
         const issues =
           data.structuralIssues.passed &&
           !data.assessment.finalAssessment.rubric.includes(correctedCriterion)
@@ -798,23 +808,31 @@ test("Stage eight repairs plan order, resumes an exhausted assessment review, an
       const output = await complete.call(this, role, data);
       if (role === "concept_registry") {
         const draft = JSON.parse(output);
+        const repair = repairRegistry && draft.concepts[0].id === "concept-0";
+        if (repair) assert.deepEqual(data.feedback.violations, [registryViolation]);
         Object.assign(draft.concepts[0], {
           firstLessonId: "missing-lesson",
           prerequisites: ["unknown-concept"],
           related: [],
-          example: "Например, 2 + 3 = 5.",
+          example: repair ? example : "Выполните сложение.",
         });
         return JSON.stringify(draft);
       }
       if (role === "consistency_review" && data.kind === "registry") {
         registryReviews++;
-        if (registryReviews === 1) {
+        if (data.registry.concepts[0].id === "concept-0") {
           assert.deepEqual(data.existingConcepts, []);
           assert.deepEqual(data.plannedConcepts.map((c: { id: string }) => c.id), ["concept-10"]);
           assert.equal(data.plannedConcepts[0].example, undefined);
+          if (data.registry.concepts[0].example !== example)
+            return JSON.stringify({
+              ...JSON.parse(output),
+              approved: false,
+              violations: [registryViolation],
+            });
         } else {
           assert.deepEqual(data.plannedConcepts, []);
-          assert.equal(data.existingConcepts[0].example, "Например, 2 + 3 = 5.");
+          assert.equal(data.existingConcepts[0].example, example);
         }
       }
       return output;
@@ -846,14 +864,34 @@ test("Stage eight repairs plan order, resumes an exhausted assessment review, an
     assert.equal((await advanceGenerationJob(f.db, "a", job.id)).stage, 7);
     assert.equal((await advanceGenerationJob(f.db, "a", job.id)).stage, 7);
     assert.equal((await advanceGenerationJob(f.db, "a", job.id)).stage, 8);
+    const checkpoint = await advanceGenerationJob(f.db, "a", job.id);
+    assert.equal(checkpoint.stage, 8);
+    assert.equal(checkpoint.status, "pending");
+    assert.equal(registryReviews, 0);
+    const savedReviewCount = curriculumReviews;
+    for (let attempt = 1; attempt <= 6; attempt++) {
+      const state = await advanceGenerationJob(f.db, "a", job.id);
+      assert.equal(state.stage, 8);
+      assert.equal(state.status, attempt < 6 ? "pending" : "failed");
+      assert.equal(state.registryRepairing, attempt < 6);
+      assert.deepEqual(state.registryIssues, [{ target: "Понятие 0", message: registryViolation.detail }]);
+      assert.equal(registryReviews, attempt);
+      if (attempt === 6) assert.match(state.errorCode, /Реестр понятий не прошёл проверку/);
+    }
+    assert.equal(curriculumReviews, savedReviewCount);
+    const retryRegistry = await retryGenerationJob(f.db, "a", job.id);
+    assert.equal(retryRegistry.stage, 8);
+    assert.equal(retryRegistry.status, "pending");
+    repairRegistry = true;
     const first = await advanceGenerationJob(f.db, "a", job.id);
     assert.equal(first.status, "pending");
     assert.equal(first.stage, 8);
-    assert.equal(registryReviews, 1);
+    assert.equal(registryReviews, 7);
     const result = await advanceGenerationJob(f.db, "a", job.id);
     assert.equal(result.status, "review");
     assert.equal(result.stage, 9);
-    assert.equal(registryReviews, 2);
+    assert.equal(registryReviews, 8);
+    assert.equal(curriculumReviews, savedReviewCount);
     const approvedAssessment = result.result.blueprint.assessment;
     assert.equal(approvedAssessment.finalAssessment.rubric[0], correctedCriterion);
     assert.deepEqual(approvedAssessment.lessons[9].rubric, ["Знак результата верен"]);
@@ -897,6 +935,7 @@ test("A timed-out registry review resumes its persisted candidate without anothe
     fail = false;
     const result = await buildRegistry(f.db, "a", input);
     assert.equal(result.length, 2);
+    assert.deepEqual(await buildRegistry(f.db, "a", input), result);
     assert.equal(generated, 1);
   } finally {
     DemoAIProvider.prototype.complete = complete;

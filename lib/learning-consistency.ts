@@ -175,26 +175,40 @@ async function recordCheck(
   status: string,
   started: number,
   jobId?: string,
+  checkId?: string,
 ) {
-  const id = randomUUID();
-  await db.run(
-    "INSERT INTO lce_checks(id,user_id,course_id,lesson_id,job_id,target_id,kind,source_hash,status,report,candidate,duration_ms,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-    [
-      id,
-      userId,
-      lesson?.course_id || null,
-      lesson?.id || null,
-      jobId || null,
-      target,
-      kind,
-      sourceHash,
-      status,
-      JSON.stringify(report),
-      JSON.stringify(candidate),
-      Date.now() - started,
-      Date.now(),
-    ],
-  );
+  const id = checkId || randomUUID();
+  if (checkId)
+    await db.run(
+      "UPDATE lce_checks SET status=?,report=?,candidate=?,duration_ms=?,created_at=? WHERE id=?",
+      [
+        status,
+        JSON.stringify(report),
+        JSON.stringify(candidate),
+        Date.now() - started,
+        Date.now(),
+        id,
+      ],
+    );
+  else
+    await db.run(
+      "INSERT INTO lce_checks(id,user_id,course_id,lesson_id,job_id,target_id,kind,source_hash,status,report,candidate,duration_ms,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+      [
+        id,
+        userId,
+        lesson?.course_id || null,
+        lesson?.id || null,
+        jobId || null,
+        target,
+        kind,
+        sourceHash,
+        status,
+        JSON.stringify(report),
+        JSON.stringify(candidate),
+        Date.now() - started,
+        Date.now(),
+      ],
+    );
   await recordTrace(
     db,
     "Learning Consistency Engine",
@@ -205,6 +219,50 @@ async function recordCheck(
     Date.now() - started,
   );
   return id;
+}
+export const registryFailure =
+  "Реестр понятий не прошёл проверку определений и зависимостей. Этап сохранён для повторной подготовки.";
+export const registryContinuing =
+  "Уточняем определения и примеры в сохранённой части реестра…";
+export class RegistryReviewError extends HttpError {
+  constructor() {
+    super(422, registryFailure);
+  }
+}
+
+type RegistryReport = Partial<ConsistencyReview> & { structuralErrors?: string[] };
+function registryFeedback(report: RegistryReport) {
+  return {
+    structuralErrors: report.structuralErrors || [],
+    violations: report.violations || [],
+    missingReason:
+      report.approved === false && !report.violations?.length && !report.structuralErrors?.length
+        ? "The reviewer did not identify a specific violation. Recheck each definition and worked example against its assigned lesson."
+        : undefined,
+  };
+}
+export async function registryIssuesForJob(db: DB, userId: string, jobId: string) {
+  const last = await db.get(
+    "SELECT report,candidate FROM lce_checks WHERE user_id=? AND job_id=? AND kind='registry' AND status='rejected' ORDER BY created_at DESC LIMIT 1",
+    [userId, jobId],
+  );
+  if (!last) return [];
+  const report: RegistryReport = json(last.report);
+  const titles = new Map<string, string>(
+    (json(last.candidate).concepts || []).map((c: CourseConcept) => [c.id, c.title]),
+  );
+  const issues = [
+    ...(report.structuralErrors || []).map((message) => ({ message })),
+    ...(report.violations || []).map((v) => ({
+      target: v.conceptIds.length
+        ? v.conceptIds.map((id) => titles.get(id) || id).join(", ")
+        : titles.get(v.target) || v.target,
+      message: v.detail,
+    })),
+  ];
+  return issues.length
+    ? issues
+    : [{ message: "Проверка отклонила эту часть без указания конкретного понятия." }];
 }
 export async function buildRegistry(
   db: DB,
@@ -217,21 +275,22 @@ export async function buildRegistry(
   const target = jobId || input.course?.id || "registry",
     sourceHash = lceHash(input);
   const saved = await db.get(
-    "SELECT candidate,report,status FROM lce_checks WHERE target_id=? AND kind='registry' AND source_hash=? AND status IN ('candidate','rejected') ORDER BY created_at DESC LIMIT 1",
+    "SELECT id,candidate,report,status FROM lce_checks WHERE target_id=? AND kind='registry' AND source_hash=? AND status IN ('candidate','rejected','passed','repaired') ORDER BY created_at DESC LIMIT 1",
     [target, sourceHash],
   );
   let candidate: unknown = saved ? json(saved.candidate) : null;
-  const previousReport = json(saved?.report);
+  if (saved?.status === "passed" || saved?.status === "repaired")
+    return registrySchema.parse(candidate).concepts;
   const selected = input.selectedConcepts as RegistryNode[] | undefined;
   const planned = new Map(selected?.map((c) => [c.id, c]));
   const existing = (input.existingConcepts || []) as RegistryNode[];
-  let feedback: unknown = [
-    ...(previousReport.structuralErrors || []),
-    ...(previousReport.violations || []).map((v: Row) => v.detail),
-  ];
-  for (let pass = 0; pass < 2; pass++) {
+  let feedback = registryFeedback(json(saved?.report));
+  const passes = jobId ? 1 : 2;
+  for (let pass = 0; pass < passes; pass++) {
+    const resume = pass === 0 && saved?.status === "candidate";
+    const repairing = candidate !== null && !resume;
     const output = registrySchema.parse(
-      pass === 0 && saved?.status === "candidate"
+      resume
         ? candidate
         : await ai(
             "concept_registry",
@@ -261,19 +320,21 @@ export async function buildRegistry(
       output.concepts = output.concepts.filter((c) => !existingIds.has(c.id));
     }
     candidate = output;
-    await recordCheck(
-      db,
-      userId,
-      null,
-      "registry",
-      target,
-      sourceHash,
-      { stage: "awaiting_review" },
-      output,
-      "candidate",
-      started,
-      jobId,
-    );
+    const checkId = resume
+      ? saved.id
+      : await recordCheck(
+          db,
+          userId,
+          null,
+          "registry",
+          target,
+          sourceHash,
+          { stage: "awaiting_review" },
+          output,
+          "candidate",
+          started,
+          jobId,
+        );
     const lessons = (input.allLessons || input.lessons) as Row[];
     const errors = registryErrors(
       [...existing, ...output.concepts],
@@ -303,7 +364,8 @@ export async function buildRegistry(
         consistencyReviewSchema,
       ),
     );
-    feedback = [...errors, ...judgment.violations.map((v) => v.detail)];
+    const report = { ...judgment, structuralErrors: errors };
+    feedback = registryFeedback(report);
     const approved =
       errors.length === 0 &&
       judgment.approved &&
@@ -313,13 +375,14 @@ export async function buildRegistry(
       userId,
       null,
       "registry",
-      jobId || input.course?.id || "registry",
-      lceHash(input),
-      { ...judgment, structuralErrors: errors },
+      target,
+      sourceHash,
+      report,
       output,
-      approved ? (pass ? "repaired" : "passed") : "rejected",
+      approved ? (repairing ? "repaired" : "passed") : "rejected",
       started,
       jobId,
+      checkId,
     );
     if (approved) return output.concepts;
   }
@@ -334,10 +397,7 @@ export async function buildRegistry(
         "Проверка запросила уточнение примеров и зависимостей. Сохранённую часть исправляем автоматически…",
       );
   }
-  throw new HttpError(
-    422,
-    "Реестр понятий не прошёл проверку определений и зависимостей. Этап сохранён для повторной подготовки.",
-  );
+  throw new RegistryReviewError();
 }
 const registries = new Map<string, Promise<void>>();
 export async function ensureCourseConcepts(

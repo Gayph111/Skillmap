@@ -32,6 +32,10 @@ import {
   conceptEvent,
   plannedConcepts,
   registryErrors,
+  RegistryReviewError,
+  registryContinuing,
+  registryFailure,
+  registryIssuesForJob,
 } from "./learning-consistency";
 import type { CourseConcept, ConsistencyBundle } from "./lce-contracts";
 const digest = (value: unknown) =>
@@ -39,6 +43,8 @@ const digest = (value: unknown) =>
 const finalReviewFailure =
   "Остались существенные замечания после двух проходов исправления. Требуется предметная проверка.";
 const invalidCurriculumStructure = "Структура программы не прошла проверку: ";
+const approvedCurriculumReviewOrdinal = 2199;
+const registryAttemptLimit = 6;
 function canRetryCurriculumRefinement(job: Row) {
   return (
     job.kind === "curriculum" &&
@@ -109,15 +115,22 @@ export async function generationJobView(db: DB, userId: string, id: string) {
   );
   if (!job) throw new HttpError(404, "Задание генерации не найдено.");
   const steps = await db.all(
-    "SELECT ordinal,role,status,duration_ms,created_at,output FROM generation_steps WHERE job_id=? ORDER BY ordinal",
-    [id],
+    "SELECT ordinal,role,status,duration_ms,created_at,output FROM generation_steps WHERE job_id=? AND ordinal<>? ORDER BY ordinal",
+    [id, approvedCurriculumReviewOrdinal],
   );
   const diagnostic = await db.get(
     "SELECT issues FROM generation_candidates WHERE job_id=? AND stage=? ORDER BY created_at DESC LIMIT 1",
     [id, job.stage],
   );
+  const registryRepairing = job.error_code === registryContinuing;
+  const registryIssues =
+    registryRepairing || job.error_code === registryFailure
+      ? await registryIssuesForJob(db, userId, id)
+      : [];
   return {
     validationIssues: diagnostic ? json(diagnostic.issues, []) : [],
+    registryIssues,
+    registryRepairing,
     retryRefinement: canRetryCurriculumRefinement(job),
     id: job.id,
     kind: job.kind,
@@ -135,8 +148,8 @@ export async function generationJobView(db: DB, userId: string, id: string) {
 }
 async function clearRefinementParts(db: DB, id: string) {
   await db.run(
-    "DELETE FROM generation_steps WHERE job_id=? AND (ordinal=8 OR (ordinal>=1700 AND ordinal<1800) OR (ordinal>=2200 AND ordinal<2400))",
-    [id],
+    "DELETE FROM generation_steps WHERE job_id=? AND (ordinal IN (8,?) OR (ordinal>=1700 AND ordinal<1800) OR (ordinal>=2200 AND ordinal<2400))",
+    [id, approvedCurriculumReviewOrdinal],
   );
 }
 export async function retryGenerationJob(db: DB, userId: string, id: string) {
@@ -294,6 +307,12 @@ export async function advanceGenerationJob(db: DB, userId: string, id: string) {
             schema: z.toJSONSchema(stage[1]),
             previousFailure: job.error_code || null,
           };
+          const reviewHash =
+            job.stage === 8 ? digest({ ...input, previousFailure: null }) : null;
+          const savedReview = reviewHash && await db.get(
+              "SELECT output FROM generation_steps WHERE job_id=? AND ordinal=? AND input_hash=?",
+              [id, approvedCurriculumReviewOrdinal, reviewHash],
+            );
           const previousCandidate = await db.get(
             "SELECT candidate,issues FROM generation_candidates WHERE job_id=? AND stage=? ORDER BY created_at DESC LIMIT 1",
             [job.id, job.stage],
@@ -319,7 +338,9 @@ export async function advanceGenerationJob(db: DB, userId: string, id: string) {
               (!context.critic || !reviewBlocking(context.critic)) &&
               context.steps[6] &&
               digest(context.steps[6]) === digest(context.steps[3]);
-          if (skipRefine) {
+          if (savedReview)
+            output = curriculumReviewSchema.parse(json(savedReview.output));
+          else if (skipRefine) {
             output = context.steps[3];
             stepStatus = "skipped";
           } else if (skipAssessment) output = context.steps[4];
@@ -610,6 +631,32 @@ export async function advanceGenerationJob(db: DB, userId: string, id: string) {
               });
               return generationJobView(db, userId, id);
             }
+            if (!savedReview) {
+              await db.tx(async (tx) => {
+                const current = await lockJob(tx, id, userId);
+                if (current?.lease_token !== token || current.status !== "running")
+                  throw new HttpError(409, "Сохранённый этап уже изменён.");
+                await tx.run(
+                  "INSERT INTO generation_steps(id,job_id,ordinal,role,input_hash,output,status,duration_ms,created_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(job_id,ordinal) DO UPDATE SET input_hash=excluded.input_hash,output=excluded.output,duration_ms=excluded.duration_ms,created_at=excluded.created_at",
+                  [
+                    randomUUID(),
+                    id,
+                    approvedCurriculumReviewOrdinal,
+                    role,
+                    reviewHash,
+                    JSON.stringify(output),
+                    "completed",
+                    Date.now() - start,
+                    Date.now(),
+                  ],
+                );
+                await tx.run(
+                  "UPDATE generation_jobs SET status='pending',lease_token=NULL,lease_until=0,attempts=0,error_code=NULL,updated_at=? WHERE id=?",
+                  [Date.now(), id],
+                );
+              });
+              return generationJobView(db, userId, id);
+            }
             const lessons = blueprint.modules
               .flatMap((m) => m.lessons)
               .map((l, position) => ({ ...l, position }));
@@ -631,6 +678,7 @@ export async function advanceGenerationJob(db: DB, userId: string, id: string) {
                 ),
                 selectedIds = new Set(selected.map((c) => c.id)),
                 checked = new Map(registry.map((c) => [c.id, c]));
+              role = "concept_registry";
               const concepts = await buildRegistry(
                 db,
                 userId,
@@ -645,6 +693,7 @@ export async function advanceGenerationJob(db: DB, userId: string, id: string) {
                 },
                 job.id,
               );
+              role = stage[0];
               const hasMore = chunks.length + 1 < total;
               await db.tx(async (tx) => {
                 const current = await lockJob(tx, id, userId);
@@ -865,21 +914,27 @@ export async function advanceGenerationJob(db: DB, userId: string, id: string) {
             ],
           );
         const capacity = e instanceof GatewayError && e.code === "capacity",
+          retryRegistry =
+            role === "concept_registry" &&
+            e instanceof RegistryReviewError &&
+            job.attempts < registryAttemptLimit,
           code =
-            e instanceof AIContractError
-              ? e.code
-              : e instanceof GatewayError
+            retryRegistry
+              ? registryContinuing
+              : e instanceof AIContractError
                 ? e.code
-                : e instanceof HttpError
-                  ? e.message.slice(0, 350)
-                  : e instanceof z.ZodError
-                    ? "schema_validation_failed"
-                    : "generation_failed";
+                : e instanceof GatewayError
+                  ? e.code
+                  : e instanceof HttpError
+                    ? e.message.slice(0, 350)
+                    : e instanceof z.ZodError
+                      ? "schema_validation_failed"
+                      : "generation_failed";
         await db.tx(async (tx) => {
           await tx.run(
             "UPDATE generation_jobs SET status=?,lease_token=NULL,lease_until=0,error_code=?,attempts=?,updated_at=? WHERE id=? AND lease_token=?",
             [
-              capacity || job.attempts < 2 ? "pending" : "failed",
+              capacity || retryRegistry || job.attempts < 2 ? "pending" : "failed",
               code,
               capacity ? Math.max(0, job.attempts - 1) : job.attempts,
               Date.now(),
