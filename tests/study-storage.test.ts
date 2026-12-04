@@ -20,6 +20,7 @@ import { accessibleLesson } from "../lib/service";
 import { DemoAIProvider } from "../lib/ai";
 import {
   ensureLessonConsistency,
+  conceptsFor,
   lceHash,
   prepareExerciseGate,
 } from "../lib/learning-consistency";
@@ -56,6 +57,44 @@ async function fixture() {
   const lesson = (await db.get("SELECT * FROM lessons WHERE id='python-l0'"))!;
   return { db, lesson, close: () => sqlite.close() };
 }
+
+test("A saved active lesson with a paraphrased citation resumes without an AI call", async () => {
+  const f = await fixture();
+  const provider = process.env.AI_PROVIDER;
+  const complete = DemoAIProvider.prototype.complete;
+  process.env.AI_PROVIDER = "demo";
+  try {
+    await prepareExperience(f.db, f.lesson, "alice");
+    const stored = await f.db.get("SELECT config,provider FROM lesson_experiences WHERE lesson_id=?", [f.lesson.id]);
+    const review = await f.db.get("SELECT id,report FROM lce_checks WHERE lesson_id=? AND kind='active' AND status='passed'", [f.lesson.id]);
+    assert.ok(stored && review);
+    const pack = JSON.parse(stored.config);
+    const report = JSON.parse(review.report);
+    const ref = report.assessments[0].theoryRefs[0];
+    ref.quote = "Пересказ вместо точной цитаты из объяснения.";
+    await f.db.run("UPDATE lce_checks SET status='rejected',report=? WHERE id=?", [JSON.stringify(report), review.id]);
+    await f.db.run("UPDATE lesson_experiences SET provider='pending-review',config=? WHERE lesson_id=?", [
+      JSON.stringify({
+        draft: pack,
+        registry: await conceptsFor(f.db, f.lesson.course_id),
+        sourceExerciseId: "python-e0", source: stored.provider,
+        awaitingReview: false, feedback: ["Нет подтверждённой ссылки на объяснение"], violations: [],
+      }),
+      f.lesson.id,
+    ]);
+    DemoAIProvider.prototype.complete = async () => { throw Error("No provider call should be needed"); };
+    const recovered = await prepareExperience(f.db, f.lesson, "alice");
+    assert.ok(recovered.experience);
+    assert.equal("answerIndex" in recovered.experience.prediction, false);
+    assert.equal((await f.db.get("SELECT status FROM lce_checks WHERE id=?", [review.id]))?.status, "passed");
+    await microPrerequisites(f.db, "alice", f.lesson, "prediction");
+  } finally {
+    DemoAIProvider.prototype.complete = complete;
+    if (provider === undefined) delete process.env.AI_PROVIDER;
+    else process.env.AI_PROVIDER = provider;
+    f.close();
+  }
+});
 
 test("SQLite study state: persistent private notes, stale-write protection, checks without XP and locked lesson guard", async () => {
   const f = await fixture();

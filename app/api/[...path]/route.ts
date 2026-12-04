@@ -488,6 +488,7 @@ async function getRoute(request: Request, context: Context) {
     if (p[0] === "lessons" && p[1]) {
       const lesson = await accessibleLesson(db, p[1], user.id);
       const course = await requireUnlocked(db, lesson, user.id);
+      if (p[2] === "experience") return respond(await studyView(db, lesson, user.id));
       await ensureLessonConsistency(db, user.id, lesson);
       const exercises = await alignedExercises(
         db,

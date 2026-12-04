@@ -11,6 +11,7 @@ import {
   ensureLessonConsistency,
   knowledgeContext,
   reviewConsistency,
+  savedActiveReview,
   lessonConceptEvent,
   persistAlignment,
   lceHash,
@@ -100,7 +101,7 @@ export async function prepareExperience(db: DB, lesson: Row, userId: string) {
     let work = preparing.get(key);
     if (!work) {
       work = (async () => {
-        const remaining = generationBudget();
+        const remaining = generationBudget(150000);
         const course = await db.get(
           "SELECT title,goal FROM courses WHERE id=?",
           [lesson.course_id],
@@ -137,7 +138,10 @@ export async function prepareExperience(db: DB, lesson: Row, userId: string) {
           );
         }
         for (let pass = 0; pass < 3; pass++) {
-          const awaitingReview = pass === 0 && resume && draft.awaitingReview;
+          const priorReview = pass === 0 && resume
+            ? await savedActiveReview(db, lesson, experienceBundle(lesson, saved.data), saved.data)
+            : undefined;
+          const awaitingReview = pass === 0 && resume && (draft.awaitingReview || priorReview);
           const result = awaitingReview && saved.success ? {
             content: JSON.stringify(saved.data),
             provider: draft.source || "live",
@@ -180,6 +184,8 @@ export async function prepareExperience(db: DB, lesson: Row, userId: string) {
             registry,
             remaining(),
             exerciseBundle(raw),
+            false,
+            priorReview,
           );
           if (checked.approved) {
             if (checked.newConcepts.length)

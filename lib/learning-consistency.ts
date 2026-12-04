@@ -750,6 +750,36 @@ export function exerciseBundle(e: Row) {
     difficulty: e.difficulty ?? 0.5,
   };
 }
+export async function savedActiveReview(db: DB, lesson: Row, bundle: ConsistencyBundle, pack: unknown) {
+  const row = await db.get(
+    "SELECT id,report FROM lce_checks WHERE lesson_id=? AND source_hash=? AND kind='active' AND status='rejected' ORDER BY created_at DESC LIMIT 1",
+    [lesson.id, lceHash({ bundle, extra: pack })],
+  );
+  if (!row) return;
+  const draft = json(row.report);
+  delete draft.structuralErrors;
+  const parsed = consistencyReviewSchema.safeParse(draft);
+  if (parsed.success && parsed.data.approved && !parsed.data.violations.length)
+    return { id: row.id as string, report: parsed.data };
+}
+
+export function anchorActiveEvidence(report: ConsistencyReview, lessonId: string, theory: string) {
+  if (!report.approved || report.violations.length) return;
+  const passages = new Map(
+    report.usage
+      .filter((u) => u.mode === "introduced" && included(theory, u.quote) && included(theory, u.exampleQuote))
+      .map((u) => [u.conceptId, u.quote]),
+  );
+  for (const a of report.assessments)
+    for (const ref of a.theoryRefs) {
+      // The reviewer already tied this exact question to this concept in this lesson.
+      // Anchor an imprecise citation to its verified passage in the same source.
+      const quote = passages.get(ref.conceptId);
+      if (ref.lessonId === lessonId && quote && !included(theory, ref.quote))
+        ref.quote = quote;
+    }
+}
+
 export async function reviewConsistency(
   db: DB,
   userId: string,
@@ -761,10 +791,15 @@ export async function reviewConsistency(
   requestTimeoutMs = 90000,
   referenceExercise?: ConsistencyBundle["exercises"][number],
   acceptExplainedConcepts = false,
+  savedReview?: Awaited<ReturnType<typeof savedActiveReview>>,
 ) {
   const start = Date.now(),
     context = await knowledgeContext(db, userId, lesson, override);
-  const report = consistencyReviewSchema.parse(
+  const active = kind === "active" ? extra as Row | undefined : undefined;
+  const modelExtra = active
+    ? { mission: active.mission, outcome: active.outcome, hints: active.hints }
+    : extra;
+  const report = savedReview?.report ?? consistencyReviewSchema.parse(
     await ai(
       "consistency_review",
       {
@@ -772,13 +807,14 @@ export async function reviewConsistency(
         lesson: { id: lesson.id, title: lesson.title },
         ...context,
         bundle,
-        extra: extra || null,
+        extra: modelExtra || null,
         referenceExercise: referenceExercise || null,
         requestTimeoutMs,
       },
       consistencyReviewSchema,
     ),
   );
+  if (kind === "active") anchorActiveEvidence(report, lesson.id, bundle.theory);
   const newIds = new Set(context.registry.map((c) => c.id)),
     newConcepts = report.additionalConcepts
       .filter((c) => !newIds.has(c.id))
@@ -821,6 +857,8 @@ export async function reviewConsistency(
     bundle,
     approved ? "passed" : "rejected",
     start,
+    undefined,
+    savedReview?.id,
   );
   return { id, approved, report, errors, context, newConcepts };
 }

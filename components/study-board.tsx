@@ -14,7 +14,7 @@ import {
   SummaryCards,
   MicroCheck,
   NoteEditor,
-  loadExperience,
+  SourceRecall,
 } from "./active-lesson";
 import type { Course, Row } from "@/lib/types";
 export function StudyBoard({
@@ -60,7 +60,7 @@ export function StudyBoard({
     setBusy(true);
     setError("");
     try {
-      setStudy(await loadExperience(card.lesson_id));
+      setStudy(await api(`lessons/${card.lesson_id}/experience`));
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -280,10 +280,12 @@ export function StudyBoard({
             </button>
             <span className="eyebrow">МИНУТА ПО ПАМЯТИ</span>
             <h2 id="recall-title">{review.title}</h2>
-            {busy && (
-              <p role="status">
-                <span className="spinner" /> Готовим вопрос по теме…
-              </p>
+            {!study?.experience && (
+              <SourceRecall
+                key={review.lesson_id}
+                prompt="Что вы помните об этой теме? Назовите правило и приведите пример."
+                cards={review.summary}
+              />
             )}
             {study?.experience && (
               <>

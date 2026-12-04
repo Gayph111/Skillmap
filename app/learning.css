@@ -622,7 +622,8 @@
   line-height: 1.5;
   margin: 2px 0 10px;
 }
-.guided-step textarea {
+.guided-step textarea,
+.source-challenge textarea {
   width: 100%;
   border: 1px solid var(--border);
   border-radius: 9px;
@@ -997,6 +998,19 @@
 }
 .source-challenge button {
   margin-top: 16px;
+}
+.source-challenge label {
+  display: grid;
+  gap: 10px;
+}
+.source-challenge details {
+  margin-top: 12px;
+}
+.source-challenge summary {
+  cursor: pointer;
+}
+.source-challenge details .summary-cards {
+  margin-top: 12px;
 }
 .home-board-link {
   margin: 20px 0;

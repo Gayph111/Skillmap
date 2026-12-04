@@ -9,11 +9,11 @@ import {
   RotateCcw,
   Sparkles,
 } from "lucide-react";
-import { api, RequestError, RichText } from "./ui";
+import { api, RichText } from "./ui";
 import { Practice } from "./practice";
 import { LearningLab } from "./learning-labs";
 import type { Exercise, Row } from "@/lib/types";
-import { relevantCards } from "@/lib/learning-experience";
+import { relevantCards, sourceStudy } from "@/lib/learning-experience";
 import { PrerequisiteGate } from "./course-glossary";
 import type {
   LabKind,
@@ -22,18 +22,33 @@ import type {
 } from "@/lib/learning-experience";
 type Pack = ReturnType<typeof publicExperience>;
 const requests = new Map<string, Promise<Row>>();
-export function loadExperience(lessonId: string): Promise<Row> {
+function loadExperience(lessonId: string): Promise<Row> {
   let request = requests.get(lessonId);
   if (!request) {
-    request = api(`lessons/${lessonId}/experience`, {}).catch(async (error) => {
-      if (!(error instanceof TypeError || (error instanceof RequestError && error.status >= 500))) throw error;
-      await new Promise((resolve) => setTimeout(resolve, 1500));
-      return api(`lessons/${lessonId}/experience`, {});
-    });
+    request = api(`lessons/${lessonId}/experience`, {});
     requests.set(lessonId, request);
     request.finally(() => requests.delete(lessonId)).catch(() => {});
   }
   return request;
+}
+export function SourceRecall({ prompt, cards, explanation }: {
+  prompt: string;
+  cards?: QuickCard[];
+  explanation?: string;
+}) {
+  return (
+    <div className="source-challenge">
+      <label>
+        {prompt}
+        <textarea rows={2} placeholder="Ответьте своими словами" />
+      </label>
+      <details>
+        <summary>Сверить своё объяснение</summary>
+        {explanation && <RichText>{explanation}</RichText>}
+        {cards && <SummaryCards cards={cards} />}
+      </details>
+    </div>
+  );
 }
 export function SummaryCards({ cards }: { cards: QuickCard[] }) {
   return (
@@ -255,6 +270,7 @@ export function ActiveLesson({
   lesson,
   study: initial,
   exercise,
+  alternatives,
   started,
   onResult,
   onStage,
@@ -263,6 +279,7 @@ export function ActiveLesson({
   lesson: Row;
   study: Row;
   exercise: Exercise;
+  alternatives: Exercise[];
   started: number;
   onResult: (r: Row) => void;
   onStage: (stage: number) => void;
@@ -270,7 +287,8 @@ export function ActiveLesson({
 }) {
   const [study, setStudy] = useState(initial),
     [stage, setStage] = useState(initial.state?.stage || 0),
-    [preparing, setPreparing] = useState(!initial.experience),
+    [preparing, setPreparing] = useState(false),
+    [questionsError, setQuestionsError] = useState(false),
     [error, setError] = useState(""),
     [panel, setPanel] = useState<"brief" | "note" | "">(""),
     [revealed, setRevealed] = useState(0),
@@ -284,32 +302,17 @@ export function ActiveLesson({
   const pack = study.experience as Pack | null;
   async function prepare() {
     setPreparing(true);
-    setError("");
+    setQuestionsError(false);
     try {
       setStudy(await loadExperience(lesson.id));
-    } catch (e) {
-      setError((e as Error).message);
+    } catch {
+      setQuestionsError(true);
     } finally {
       setPreparing(false);
     }
   }
   useEffect(() => {
-    let active = true;
-    if (!initial.experience)
-      loadExperience(lesson.id)
-        .then((d) => {
-          if (active) setStudy(d);
-        })
-        .catch((e) => {
-          if (active) setError(e.message);
-        })
-        .finally(() => {
-          if (active) setPreparing(false);
-        });
     onStage(stage);
-    return () => {
-      active = false;
-    };
   }, [lesson.id]);
   function go(next: number) {
     setStage(next);
@@ -354,6 +357,13 @@ export function ActiveLesson({
     }
   }, [exercise.id]);
   const cards = (pack?.cards || study.cards) as QuickCard[];
+  const source = sourceStudy(lesson.content);
+  const sourceSteps = source.steps.map((reveal, i) => ({
+    task: i === 0 ? "С чего начать?" : "Какой следующий шаг?",
+    reveal,
+  }));
+  const steps = pack?.steps || sourceSteps;
+  const alternate = alternatives.find((candidate) => candidate.id !== exercise.id);
   return (
     <div className="active-learning" id="active-learning">
       <details className="lesson-criteria">
@@ -411,30 +421,9 @@ export function ActiveLesson({
           </button>
         ))}
       </nav>
-      {preparing && (
-        <div className="experience-status">
-          <p role="status"><span className="spinner" /> Готовим дополнительные интерактивные шаги.</p>
-          {stage < 4 && <button className="button quiet" onClick={() => go(4)}>Перейти к готовой практике</button>}
-        </div>
-      )}
       {error && (
         <div className="experience-error" role="alert">
-          <p>{!pack && stage < 4 ? "Дополнительные задания пока недоступны. Конспект и практика уже готовы." : error}</p>
-          <button className="button quiet" onClick={() => setPanel("brief")}>
-            Открыть готовый конспект
-          </button>
-          {!pack && (
-            <button
-              className="button quiet"
-              onClick={prepare}
-              disabled={preparing}
-            >
-              Повторить подготовку
-            </button>
-          )}
-          {!pack && stage < 4 && (
-            <button className="button quiet" onClick={() => go(4)}>Перейти к готовой практике</button>
-          )}
+          <p>{error}</p>
         </div>
       )}
       <section className="active-stage">
@@ -462,9 +451,9 @@ export function ActiveLesson({
             )}
             {!pack && study.lab === "steps" && (
               <div className="source-challenge">
-                <p>{exercise.prompt}</p>
-                <button className="button quiet" onClick={() => go(4)}>
-                  Попробовать решить <ArrowRight size={16} />
+                <RichText>{source.problem || exercise.prompt}</RichText>
+                <button className="button quiet" onClick={() => go(source.steps.length ? 1 : 4)}>
+                  {source.steps.length ? "Проверить догадку по шагам" : "Попробовать решить"} <ArrowRight size={16} />
                 </button>
               </div>
             )}
@@ -478,10 +467,11 @@ export function ActiveLesson({
               <p>Короткая идея → конкретный пример → ваш следующий шаг.</p>
             </div>
             <SummaryCards cards={cards} />
-            {pack && (
+            {steps.length > 0 && (
               <div className="guided-steps">
                 <h3>Разберите решение по шагам</h3>
-                {pack.steps.map(
+                {!pack && source.problem && <RichText>{source.problem}</RichText>}
+                {steps.map(
                   (s, i) =>
                     i <= revealed && (
                       <div key={i} className="guided-step">
@@ -528,7 +518,7 @@ export function ActiveLesson({
             <div className="activity-heading">
               <span className="eyebrow">03 / ПОЙМАЙТЕ ЛОВУШКУ</span>
               <h2>Помогите однокласснику разобраться</h2>
-              <p>Найдите ошибку в рассуждении и выберите точное исправление.</p>
+              {pack && <p>Найдите ошибку в рассуждении и выберите точное исправление.</p>}
             </div>
             {pack ? (
               <MicroCheck
@@ -539,10 +529,12 @@ export function ActiveLesson({
                 onChecked={(r) => setWrong(!r.correct)}
               />
             ) : (
-              <p>
-                Задание появится после подготовки наставником. Конспект и
-                основная практика уже доступны.
-              </p>
+              <SourceRecall
+                key="mistake"
+                prompt="Где в этой теме легко ошибиться? Назовите ошибку и объясните, как её избежать."
+                explanation={source.mistakes}
+                cards={source.mistakes ? undefined : cards.slice(0, 2)}
+              />
             )}
             {wrong && (
               <div className="alternative-view">
@@ -571,8 +563,8 @@ export function ActiveLesson({
               <span className="eyebrow">04 / ОБЪЯСНИТЕ ДРУГОМУ</span>
               <h2>Побудьте наставником</h2>
               <p>
-                Своё объяснение помогает заметить то, что ещё непонятно. ИИ
-                проверит правило и ваш пример.
+                Своё объяснение помогает заметить то, что ещё непонятно.
+                {pack && " ИИ проверит правило и ваш пример."}
               </p>
             </div>
             {teach ? (
@@ -581,14 +573,20 @@ export function ActiveLesson({
                 lessonStarted={started}
                 onResult={() => {}}
               />
-            ) : (
+            ) : pack ? (
               <button
                 className="button quiet"
-                disabled={!pack || exerciseBusy}
+                disabled={exerciseBusy}
                 onClick={() => extra("teach")}
               >
                 {exerciseBusy ? "Готовим вопрос…" : "Открыть вопрос"}
               </button>
+            ) : (
+              <SourceRecall
+                key="teach"
+                prompt="Объясните главное правило так, чтобы одноклассник смог применить его. Приведите свой пример."
+                cards={cards}
+              />
             )}
           </>
         )}
@@ -631,12 +629,12 @@ export function ActiveLesson({
                 </div>
               </div>
             )}
-            {pack && (
+            {(pack || alternate || transfer) && (
               <button
                 className="button quiet transfer-button"
                 disabled={exerciseBusy}
                 onClick={() =>
-                  transfer ? setTransfer(null) : extra("transfer")
+                  transfer ? setTransfer(null) : pack ? extra("transfer") : setTransfer(alternate || null)
                 }
               >
                 <RotateCcw size={16} />
@@ -680,6 +678,20 @@ export function ActiveLesson({
           </>
         )}
       </section>
+      {!pack && (
+        <div className="experience-status">
+          {preparing ? (
+            <p role="status">Готовим новые вопросы. Можно продолжать урок.</p>
+          ) : (
+            <>
+              {questionsError && <p role="status">Новые вопросы ещё не прошли подготовку. Текущий урок доступен.</p>}
+              <button className="button quiet" onClick={prepare}>
+                {questionsError ? "Продолжить подготовку вопросов" : "Подготовить новые вопросы с ИИ"}
+              </button>
+            </>
+          )}
+        </div>
+      )}
       {stage < 5 && (
         <div className="stage-next">
           <span>{stage + 1} из 6 шагов</span>

@@ -1236,6 +1236,7 @@ function LessonPage({
                 },
               }}
               exercise={exercise}
+              alternatives={l.exercises}
               started={started.current}
               passed={passed}
               onStage={setLearningStage}
