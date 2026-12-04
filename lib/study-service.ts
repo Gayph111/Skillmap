@@ -23,7 +23,7 @@ import {
 } from "./learning-consistency";
 import { generationBudget } from "./generation-budget";
 import {
-  registrySchema,
+  conceptSchema,
   type ConsistencyBundle,
   type CourseConcept,
 } from "./lce-contracts";
@@ -40,6 +40,11 @@ import {
   labFor,
 } from "./learning-experience";
 
+const savedRegistrySchema = z.array(conceptSchema.extend({
+  definition: z.string().min(2).max(1200),
+  simpleExplanation: z.string().min(2).max(1200),
+  example: z.string().max(1200),
+})).max(160);
 const hash = (l: Row) =>
   createHash("sha256")
     .update(`active-v3-lce:${l.title}:${l.content}`)
@@ -107,16 +112,14 @@ export async function prepareExperience(db: DB, lesson: Row, userId: string) {
         );
         const draft = json(pending?.config);
         const saved = experienceSchema.safeParse(draft.draft);
-        const savedRegistry = registrySchema.safeParse({
-          concepts: draft.registry,
-        });
+        const savedRegistry = savedRegistrySchema.safeParse(draft.registry);
         const resume =
           draft.sourceExerciseId === raw.id &&
           saved.success &&
           savedRegistry.success;
         let previousCandidate = resume ? saved.data : undefined;
         let registry: CourseConcept[] | undefined = resume
-          ? savedRegistry.data.concepts
+          ? savedRegistry.data
           : undefined;
         let violations = resume ? draft.violations : [];
         let approvedCheck:

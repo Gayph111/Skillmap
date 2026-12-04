@@ -787,42 +787,25 @@ export async function advanceGenerationJob(db: DB, userId: string, id: string) {
             );
             const size = 10,
               total = Math.ceil(registryConcepts.length / size);
-            if (chunks.length < total && context.input.intakeId) {
-              const present = new Set(chunks.map((c) => c.ordinal));
-              const outstanding = Array.from({ length: total }, (_, index) => index)
-                .filter((index) => !present.has(2200 + index)).slice(0, 3);
-              role = "concept_registry";
-              const results = await Promise.allSettled(outstanding.map(async (index) => {
-                const selectedConcepts = registryConcepts.slice(index * size, (index + 1) * size);
-                const selectedIds = new Set(selectedConcepts.map((c) => c.id));
-                const concepts = await buildRegistry(db, userId, {
-                  compact: true,
-                  domain,
-                  course: { title: blueprint.title, goal: context.input.goal },
-                  lessons,
-                  selectedConcepts,
-                  existingConcepts: registryConcepts.filter((c) => !selectedIds.has(c.id)),
-                }, id, () => { registryReviewStarted = true; });
-                await db.tx(async (tx) => {
-                  const current = await lockJob(tx, id, userId);
-                  if (current?.lease_token !== token || current.status !== "running")
-                    throw new HttpError(409, "Сохранённый этап уже изменён.");
-                  await tx.run(
-                    "INSERT INTO generation_steps(id,job_id,ordinal,role,input_hash,output,status,duration_ms,created_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(job_id,ordinal) DO UPDATE SET input_hash=excluded.input_hash,output=excluded.output,duration_ms=excluded.duration_ms,created_at=excluded.created_at",
-                    [randomUUID(), id, 2200 + index, role, registryHash, JSON.stringify({ concepts }),
-                      "completed", Date.now() - start, Date.now()],
-                  );
-                });
-                return concepts;
-              }));
-              const errors = results.flatMap((r) => r.status === "rejected" ? [r.reason] : []);
-              const blocking = errors.find((error) => !(error instanceof RegistryDraftReady));
-              if (blocking) throw blocking;
-              if (errors.length || chunks.length + outstanding.length < total)
-                throw new RegistryDraftReady();
-              for (const result of results)
-                if (result.status === "fulfilled") registry.push(...result.value);
-              role = stage[0];
+            if (context.input.intakeId) {
+              // Course structure is verified independently of optional glossary examples.
+              // Keep vetted entries from older jobs, and fill gaps from the approved domain map.
+              const checked = new Map(registry.map((concept) => [concept.id, concept]));
+              registry.splice(0, registry.length, ...registryConcepts.map((concept) =>
+                checked.get(concept.id) ?? {
+                  id: concept.id,
+                  title: concept.title,
+                  aliases: [],
+                  definition: concept.description,
+                  simpleExplanation: concept.description,
+                  example: "",
+                  prerequisites: concept.prerequisites,
+                  related: concept.related,
+                  firstLessonId: concept.firstLessonId,
+                  criteria: concept.criteria,
+                  difficulty: concept.difficulty,
+                },
+              ));
             } else if (chunks.length < total) {
               const selected = registryConcepts.slice(
                   chunks.length * size,
@@ -955,7 +938,7 @@ export async function advanceGenerationJob(db: DB, userId: string, id: string) {
             };
             input = { lessonId: lesson.id, material };
             const checked = await reviewConsistency(
-              db, userId, lesson, bundle, "lesson", { objective: material.objective },
+              db, userId, lesson, bundle, "lesson", { lessonPlan: json(plan.blueprint) },
               undefined, 90000, undefined, true,
             );
             if (!checked.approved) {
@@ -1198,6 +1181,13 @@ async function saveLessonMaterial(
       review.lceReport,
       review.consistencyBundle,
     );
+    for (const usage of review.lceReport.usage) {
+      if (usage.mode === "introduced" && usage.exampleQuote.trim())
+        await db.run(
+          "UPDATE course_concepts SET definition=?,simple_explanation=?,example=?,revision=revision+1 WHERE course_id=? AND id=? AND example=''",
+          [usage.quote, usage.quote, usage.exampleQuote, lesson.course_id, usage.conceptId],
+        );
+    }
     await db.run("UPDATE lce_checks SET source_hash=? WHERE id=?", [
       lceHash(content),
       review.lceCheckId,

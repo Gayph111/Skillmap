@@ -821,6 +821,14 @@ async function postRoute(request: Request, context: Context) {
         (c) => c.id === a.conceptId,
       );
       if (!concept) throw new HttpError(404, "Понятие не найдено.");
+      const helpPrompt = `Разбери понятие «${concept.title}» простыми словами с новым примером. Помоги вернуться к текущему уроку.`;
+      if (a.action === "explain" && !concept.example.trim()) {
+        const state = await db.get(
+          "SELECT state FROM concept_knowledge WHERE user_id=? AND course_id=? AND concept_id=?",
+          [user.id, lesson.course_id, concept.id],
+        );
+        return respond({ state: state?.state || "NOT_INTRODUCED" });
+      }
       await db.tx((tx) =>
         conceptEvent(
           tx,
@@ -833,6 +841,7 @@ async function postRoute(request: Request, context: Context) {
         ),
       );
       if (a.action === "confused") {
+        if (!concept.example.trim()) return respond({ lessonId: lesson.id, prompt: helpPrompt });
         const id = crypto.randomUUID(),
           body = {
             title: concept.title,
@@ -856,7 +865,7 @@ async function postRoute(request: Request, context: Context) {
         return respond({
           bridge: { id, body },
           lessonId: lesson.id,
-          prompt: `Разбери понятие «${concept.title}» простыми словами с новым примером. Помоги вернуться к текущему уроку.`,
+          prompt: helpPrompt,
         });
       }
       const state = await db.get(

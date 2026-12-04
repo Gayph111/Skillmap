@@ -182,11 +182,13 @@ export function CourseGlossary({
               </button>
             </header>
             <RichText>{selected.definition}</RichText>
-            <RichText>{selected.simpleExplanation}</RichText>
-            <section className="concept-example">
-              <strong>Разобранный пример</strong>
-              <RichText>{selected.example}</RichText>
-            </section>
+            {selected.simpleExplanation !== selected.definition && <RichText>{selected.simpleExplanation}</RichText>}
+            {selected.example ? (
+              <section className="concept-example">
+                <strong>Разобранный пример</strong>
+                <RichText>{selected.example}</RichText>
+              </section>
+            ) : <p className="muted">Пример появится после подготовки урока по этой теме.</p>}
             <p>{names[selected.state]}</p>
             <small>Открытие объяснения не означает освоение понятия.</small>
             <div className="personal-actions">

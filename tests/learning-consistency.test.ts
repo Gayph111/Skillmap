@@ -11,6 +11,7 @@ import { GatewayError } from "../lib/ai-gateway";
 import {
   advanceGenerationJob,
   createGenerationJob,
+  publishCurriculum,
   retryGenerationJob,
 } from "../lib/generation-jobs";
 import {
@@ -41,6 +42,7 @@ test("A lesson repairs saved exercises and reviewer findings before publication"
   const f = await fixture();
   const original = DemoAIProvider.prototype.complete;
   try {
+    await f.db.run("UPDATE course_concepts SET example='' WHERE course_id='course' AND id='variable'");
     await f.db.run(
       "INSERT INTO curriculum_versions(id,user_id,course_id,version,blueprint,verification,status,created_at) VALUES(?,?,?,?,?,?,?,?)",
       ["test-version", "a", "course", 1, JSON.stringify({ intent: "Переменные" }), "{}", "published", Date.now()],
@@ -84,6 +86,67 @@ test("A lesson repairs saved exercises and reviewer findings before publication"
     assert.equal(writers, 3);
     assert.equal(reviews, 2);
     assert.equal((await f.db.get("SELECT status FROM lesson_plans WHERE lesson_id='lesson0'"))?.status, "ready");
+    const concept = await f.db.get("SELECT example FROM course_concepts WHERE course_id='course' AND id='variable'");
+    assert.match(concept?.example, /x = 4/);
+  } finally {
+    DemoAIProvider.prototype.complete = original;
+    f.close();
+  }
+});
+
+test("A confirmed course opens after final review even when glossary examples are pending", async () => {
+  const f = await fixture();
+  const original = DemoAIProvider.prototype.complete;
+  const title = "Основы линейных уравнений";
+  try {
+    const concepts = ["equation", "root", "check"].map((id, i) => ({
+      id, title: ["Уравнение", "Корень", "Проверка"][i],
+      description: ["Равенство с неизвестным", "Значение, обращающее уравнение в верное равенство", "Подстановка корня в исходное уравнение"][i],
+      band: "core", prerequisites: [], related: [], criteria: ["Объяснить понятие"], difficulty: 0.2,
+    }));
+    const lesson = {
+      id: "equations", title, kind: "theory", concepts: concepts.map((c) => c.id),
+      prerequisites: [], objective: "Решать и проверять уравнения", criteria: ["Подставить корень"], minutes: 25, difficulty: 0.2,
+    };
+    const assessment = {
+      lessons: [{ lessonId: lesson.id, format: "mixed", independentCheck: lesson.objective, rubric: lesson.criteria }],
+      finalAssessment: { objectives: ["Решить уравнение", "Проверить корень"], rubric: ["Найден корень", "Приведена проверка"] },
+    };
+    const steps = [
+      [0, "curriculum_intent", {
+        domain: title, scope: title, scopeType: "targeted", objective: lesson.objective,
+        startLevel: "Начальный", targetLevel: "Базовый", depth: "standard", audience: "Школьник",
+        prerequisites: [], outcomes: assessment.finalAssessment.objectives, estimatedHours: 1,
+      }],
+      [1, "curriculum_architect", { domain: title, boundaries: [title], excluded: [], concepts }],
+      [3, "curriculum_pedagogy", {
+        title, description: "Практика решения уравнений", domain: title, estimatedHours: 1,
+        modules: [{ id: "module", title, objective: lesson.objective, lessons: [lesson] }],
+        checkpoints: [{ afterModule: "module", objective: lesson.objective, concepts: lesson.concepts }],
+        finalProject: { description: lesson.objective, criteria: lesson.criteria },
+      }],
+      [4, "curriculum_final_assessment", assessment],
+    ] as const;
+    const job = await createGenerationJob(f.db, "a", "curriculum", { goal: title, intakeId: "test-intake" });
+    for (const [ordinal, role, output] of steps)
+      await f.db.run(
+        "INSERT INTO generation_steps(id,job_id,ordinal,role,input_hash,output,status,duration_ms,created_at) VALUES(?,?,?,?,?,?,?,?,?)",
+        ["early-"+ordinal, job.id, ordinal, role, "fixture", JSON.stringify(output), "completed", 0, Date.now()],
+      );
+    await f.db.run("UPDATE generation_jobs SET stage=8 WHERE id=?", [job.id]);
+    const calls: string[] = [];
+    DemoAIProvider.prototype.complete = async (role) => {
+      calls.push(role);
+      return JSON.stringify({ verdict: "accept", issues: [], summary: "Программа согласована", expertReviewRequired: true });
+    };
+    assert.equal((await advanceGenerationJob(f.db, "a", job.id)).status, "pending");
+    const ready = await advanceGenerationJob(f.db, "a", job.id);
+    assert.equal(ready.status, "review");
+    assert.deepEqual(calls, ["curriculum_verifier"]);
+    const { courseId } = await publishCurriculum(f.db, "a", job.id);
+    const glossary = await glossaryView(f.db, "a", courseId);
+    assert.equal(glossary.concepts.length, 3);
+    assert.ok(glossary.concepts.every((entry) => entry.example === "" && entry.state === "NOT_INTRODUCED"));
   } finally {
     DemoAIProvider.prototype.complete = original;
     f.close();
