@@ -168,4 +168,8 @@ export async function migrate(db: DB, postgres: boolean) {
       await db.run(sql);
     await db.run("INSERT INTO schema_migrations(version,applied_at) VALUES(?,?)", [13,Date.now()]);
   }
+  if (!(await db.get("SELECT version FROM schema_migrations WHERE version=14"))) {
+    await db.run(readFileSync(path.join(process.cwd(), "db/migrations/014-personal-lesson-editions.sql"), "utf8").trim());
+    await db.run("INSERT INTO schema_migrations(version,applied_at) VALUES(?,?) ON CONFLICT(version) DO NOTHING", [14, Date.now()]);
+  }
 }

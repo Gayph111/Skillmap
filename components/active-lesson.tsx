@@ -14,7 +14,8 @@ import { Practice, type PracticeExercise } from "./practice";
 import { LearningLab } from "./learning-labs";
 import type { Exercise, Row } from "@/lib/types";
 import type { CoachingStatus } from "@/lib/lesson-coaching";
-import { relevantCards, sourceStudy } from "@/lib/learning-experience";
+import type { LessonEdition } from "@/lib/lesson-edition-contract";
+import { quickCards, relevantCards, sourceStudy } from "@/lib/learning-experience";
 import { PrerequisiteGate } from "./course-glossary";
 import type {
   LabKind,
@@ -270,6 +271,8 @@ const phases = [
 export function ActiveLesson({
   lesson,
   study: initial,
+  edition,
+  explanationRequest,
   exercise,
   alternatives,
   coachingEnabled,
@@ -280,6 +283,8 @@ export function ActiveLesson({
 }: {
   lesson: Row;
   study: Row;
+  edition?: LessonEdition | null;
+  explanationRequest: number;
   exercise: Exercise;
   alternatives: Exercise[];
   coachingEnabled: boolean;
@@ -289,7 +294,11 @@ export function ActiveLesson({
   passed: boolean;
 }) {
   const [study, setStudy] = useState(initial),
-    [stage, setStage] = useState(initial.state?.stage || 0),
+    [stage, setStage] = useState(() =>
+      edition && typeof window !== "undefined" && window.location.hash === "#lesson-explanation"
+        ? 1
+        : initial.state?.stage || 0,
+    ),
     [preparing, setPreparing] = useState(false),
     [questionsError, setQuestionsError] = useState(false),
     [error, setError] = useState(""),
@@ -322,6 +331,15 @@ export function ActiveLesson({
   useEffect(() => {
     onStage(stage);
   }, [lesson.id]);
+  useEffect(() => {
+    if (!edition || !explanationRequest) return;
+    setStage(1);
+    onStage(1);
+    const frame = requestAnimationFrame(() =>
+      document.getElementById("lesson-explanation")?.scrollIntoView({ block: "nearest", behavior: "smooth" }),
+    );
+    return () => cancelAnimationFrame(frame);
+  }, [edition, explanationRequest, onStage]);
   function go(next: number) {
     setStage(next);
     setWrong(false);
@@ -419,7 +437,7 @@ export function ActiveLesson({
       go(4);
     }
   }, [exercise.id]);
-  const cards = (pack?.cards || study.cards) as QuickCard[];
+  const cards = edition ? quickCards(edition.body) : (pack?.cards || study.cards) as QuickCard[];
   const source = sourceStudy(lesson.content);
   const sourceSteps = source.steps.map((reveal, i) => ({
     task: i === 0 ? "С чего начать?" : "Какой следующий шаг?",
@@ -527,71 +545,79 @@ export function ActiveLesson({
           <>
             <div className="activity-heading">
               <span className="eyebrow">02 / ТОЛЬКО НУЖНОЕ</span>
-              <h2>Поймите правило на примере</h2>
-              <p>Короткая идея → конкретный пример → ваш следующий шаг.</p>
+              <h2>{edition ? "Ваше объяснение урока" : "Поймите правило на примере"}</h2>
+              {!edition && <p>Короткая идея → конкретный пример → ваш следующий шаг.</p>}
             </div>
-            {coaching ? (
-              <div className="guided-steps">
-                <h3>Практический разбор</h3>
-                <RichText>{coaching.walkthrough.scenario}</RichText>
-                {coaching.walkthrough.steps.map((step, index) => (
-                  <div className="guided-step" key={index}>
-                    <span className="step-badge">{index + 1}</span>
-                    <div>
-                      <RichText>{step.action}</RichText>
-                      <details>
-                        <summary>Как проверить результат</summary>
-                        <RichText>{step.result}</RichText>
-                      </details>
-                    </div>
-                  </div>
-                ))}
+            {edition ? (
+              <div id="lesson-explanation" className="lesson-body">
+                <RichText>{edition.body}</RichText>
               </div>
-            ) : <SummaryCards cards={cards} />}
-            {!coaching && steps.length > 0 && (
-              <div className="guided-steps">
-                <h3>Разберите решение по шагам</h3>
-                {!pack && source.problem && <RichText>{source.problem}</RichText>}
-                {steps.map(
-                  (s, i) =>
-                    i <= revealed && (
-                      <div key={i} className="guided-step">
-                        <span className="step-badge">{i + 1}</span>
-                        <div>
-                          <h4>{s.task}</h4>
-                          {i === revealed && (
-                            <>
-                              <textarea
-                                aria-label={`Ваш ход для шага ${i + 1}`}
-                                rows={2}
-                                value={stepThought}
-                                onChange={(e) => setStepThought(e.target.value)}
-                                placeholder="Как бы вы поступили? Можно сначала подумать вслух."
-                              />
-                              <button
-                                className="button quiet"
-                                onClick={() => {
-                                  setRevealed(i + 1);
-                                  setStepThought("");
-                                }}
-                              >
-                                Показать этот шаг
-                              </button>
-                            </>
-                          )}
-                          {i < revealed && <RichText>{s.reveal}</RichText>}
+            ) : (
+              <>
+                  {coaching ? (
+                    <div className="guided-steps">
+                      <h3>Практический разбор</h3>
+                      <RichText>{coaching.walkthrough.scenario}</RichText>
+                      {coaching.walkthrough.steps.map((step, index) => (
+                        <div className="guided-step" key={index}>
+                          <span className="step-badge">{index + 1}</span>
+                          <div>
+                            <RichText>{step.action}</RichText>
+                            <details>
+                              <summary>Как проверить результат</summary>
+                              <RichText>{step.result}</RichText>
+                            </details>
+                          </div>
                         </div>
-                      </div>
-                    ),
-                )}
-              </div>
+                      ))}
+                    </div>
+                  ) : <SummaryCards cards={cards} />}
+                  {!coaching && steps.length > 0 && (
+                    <div className="guided-steps">
+                      <h3>Разберите решение по шагам</h3>
+                      {!pack && source.problem && <RichText>{source.problem}</RichText>}
+                      {steps.map(
+                        (s, i) =>
+                          i <= revealed && (
+                            <div key={i} className="guided-step">
+                              <span className="step-badge">{i + 1}</span>
+                              <div>
+                                <h4>{s.task}</h4>
+                                {i === revealed && (
+                                  <>
+                                    <textarea
+                                      aria-label={`Ваш ход для шага ${i + 1}`}
+                                      rows={2}
+                                      value={stepThought}
+                                      onChange={(e) => setStepThought(e.target.value)}
+                                      placeholder="Как бы вы поступили? Можно сначала подумать вслух."
+                                    />
+                                    <button
+                                      className="button quiet"
+                                      onClick={() => {
+                                        setRevealed(i + 1);
+                                        setStepThought("");
+                                      }}
+                                    >
+                                      Показать этот шаг
+                                    </button>
+                                  </>
+                                )}
+                                {i < revealed && <RichText>{s.reveal}</RichText>}
+                              </div>
+                            </div>
+                          ),
+                      )}
+                    </div>
+                  )}
+                  <details className="full-theory">
+                    <summary>Открыть полное объяснение темы</summary>
+                    <div className="lesson-body">
+                      <RichText>{lesson.content}</RichText>
+                    </div>
+                  </details>
+              </>
             )}
-            <details className="full-theory">
-              <summary>Открыть полное объяснение темы</summary>
-              <div className="lesson-body">
-                <RichText>{lesson.content}</RichText>
-              </div>
-            </details>
           </>
         )}
         {(stage === 2 || stage === 3) && (
@@ -708,7 +734,7 @@ export function ActiveLesson({
           </>
         )}
       </section>
-      {stage === 1 && needsCoaching && (coachingError ? (
+      {stage === 1 && !edition && needsCoaching && (coachingError ? (
         <div>
           <p role="status">{coachingError}</p>
           <button className="button quiet" onClick={retryCoaching}>Продолжить подготовку</button>

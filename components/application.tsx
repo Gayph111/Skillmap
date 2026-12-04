@@ -923,6 +923,7 @@ function LessonPage({
     [externalPrompt, setExternalPrompt] = useState(""),
     [selection, setSelection] = useState("");
   const [learningStage, setLearningStage] = useState(autoPractice ? 4 : 0);
+  const [explanationRequest, setExplanationRequest] = useState(0);
   const started = useRef(Date.now());
   const reloadArtifacts = useCallback(async () => {
     if (!lessonId) return;
@@ -1228,6 +1229,8 @@ function LessonPage({
             <ActiveLesson
               key={l.id}
               lesson={l}
+              edition={loaded.lessonEdition}
+              explanationRequest={explanationRequest}
               study={{
                 ...loaded.study,
                 state: {
@@ -1332,6 +1335,14 @@ function LessonPage({
             externalPrompt={externalPrompt}
             onConsumed={() => setExternalPrompt("")}
             onPractice={() => practice()}
+            onLessonEdited={(edition) => {
+              if (edition.lessonId !== lessonId) return;
+              setLoaded((current) => current?.lesson?.id === edition.lessonId
+                ? { ...current, lessonEdition: edition }
+                : current);
+              setExplanationRequest((count) => count + 1);
+            }}
+            onOpenLessonEdition={() => setExplanationRequest((count) => count + 1)}
           />
         )}
       </div>

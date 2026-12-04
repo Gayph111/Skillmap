@@ -5,6 +5,7 @@ import { useState, useEffect, useRef } from "react";
 import { Sparkles, Send, MessageCircle, Plus } from "lucide-react";
 import { api, RichText } from "./ui";
 import type { Row } from "@/lib/types";
+import type { LessonEdition } from "@/lib/lesson-edition-contract";
 import { notifyPersonalChange } from "./personal-runtime";
 export function Tutor({
   courseId,
@@ -14,6 +15,8 @@ export function Tutor({
   externalPrompt,
   onConsumed,
   onPractice,
+  onLessonEdited,
+  onOpenLessonEdition,
 }: {
   courseId?: string;
   lessonId?: string;
@@ -22,6 +25,8 @@ export function Tutor({
   externalPrompt?: string;
   onConsumed?: () => void;
   onPractice?: () => void;
+  onLessonEdited?: (edition: LessonEdition) => void;
+  onOpenLessonEdition?: () => void;
 }) {
   const [messages, setMessages] = useState<Row[]>([]),
     [text, setText] = useState(""),
@@ -103,7 +108,9 @@ export function Tutor({
             }),
           );
       requestId.current = null;
-      if (reply.actions?.some((a: Row) => a.status === "applied"))
+      const edited = reply.actions?.find((a: Row) => a.status === "applied" && a.lessonEdition);
+      if (edited) onLessonEdited?.(edited.lessonEdition);
+      if (reply.actions?.some((a: Row) => a.status === "applied" && !a.lessonEdition))
         notifyPersonalChange();
       if (reply.actions?.some((a: Row) => a.artifact))
         window.dispatchEvent(new Event("skillmap-artifacts-updated"));
@@ -189,7 +196,7 @@ export function Tutor({
             {m.actions?.map((a: Row, i: number) => (
               <div className="assistant-action" key={i}>
                 <span>
-                  {a.status === "failed"
+                  {a.lessonEdition ? "Объяснение урока обновлено" : a.status === "failed"
                     ? "Не выполнено"
                     : a.status === "preview"
                       ? "Готово к просмотру"
@@ -234,8 +241,13 @@ export function Tutor({
                   />
                 )}
                 {a.url && (
-                  <a className="button quiet" href={a.url}>
-                    Открыть результат
+                  <a className="button quiet" href={a.url} onClick={(event) => {
+                    if (a.lessonEdition?.lessonId !== lessonId || !onOpenLessonEdition ||
+                        event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) return;
+                    event.preventDefault();
+                    onOpenLessonEdition();
+                  }}>
+                    {a.lessonEdition ? "Открыть изменённый разбор" : "Открыть результат"}
                   </a>
                 )}
                 {a.status === "preview" && a.ui && (
@@ -307,7 +319,7 @@ export function Tutor({
           value={text}
           onChange={(e) => setText(e.target.value)}
           aria-label="Сообщение наставнику"
-          placeholder="Вопрос об уроке или просьба изменить интерфейс…"
+          placeholder="Задайте вопрос или попросите изменить урок…"
           rows={2}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey) {

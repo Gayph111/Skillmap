@@ -1,4 +1,5 @@
 import { createLearningDiagram } from "./learning-diagram";
+import { editLesson, lessonEdition } from "./lesson-edition";
 import { generateInteractive } from "./interactive-generator";
 import { formats } from "./didapt-spec";
 import { changeLearningPath, pathLabels } from "./learning-path";
@@ -134,6 +135,7 @@ export const platformFacts = {
   engine:
     "DidApt: учебный профиль, проверенные попытки, предложения адаптации, утверждённые источники, проверяемые React-тренажёры",
   ui: "DidApt создаёт персональное оформление всего сайта, включая Liquid Glass, цвета, типографику, геометрию и адаптивные CSS. Добавляет рабочие инструменты в левую/правую панель, под контент или на главную: редактор TypeScript с настоящей проверкой типов и изолированным запуском, а также генерируемые блоки с собственной логикой. Наставник передаёт запрос; исполнение и сохранение выполняет DidApt только для владельца. Есть версии, скрытие и отмена.",
+  lessonEdits: "DidApt переписывает и сохраняет личное объяснение урока: меняет порядок разбора, упрощает теорию и добавляет примеры. Этот текст появляется на шаге «Разберитесь». Тренажёры и проверка ответов работают отдельно.",
   capabilities: toolNames,
   limits: [
     "Новый курс требует уточнения цели, диагностики и подтверждения программы.",
@@ -152,6 +154,7 @@ export const DidaptEngine = {
     if (lesson && course && lesson.course_id !== course.id)
       throw new HttpError(400, "Урок не относится к выбранному курсу.");
     const profile = await didaptOverview(db, userId);
+    const edition = lesson?.content?.trim() ? await lessonEdition(db, userId, lesson) : null;
     return {
       platform: platformFacts,
       ui: await personalUI(db, userId),
@@ -177,7 +180,7 @@ export const DidaptEngine = {
             title: lesson.title,
             skill_id: lesson.skill_id,
             course_id: lesson.course_id,
-            content: lesson.content.slice(0, 6000),
+            content: (edition?.body || lesson.content).slice(0, 6000),
           }
         : null,
       profile: {
@@ -205,7 +208,7 @@ export const DidaptEngine = {
         ? "dynamicUI"
         : op.tool === "generate_minigame" || op.tool === "generate_simulation"
           ? "generatedMinigames"
-          : op.tool === "generate_exercise" || op.tool === "create_diagram"
+          : ["generate_exercise", "create_diagram", "adapt_lesson"].includes(op.tool)
             ? "adaptiveTasks"
             : null;
     if (needed && !(await featureAllowed(db, userId, needed)))
@@ -439,6 +442,16 @@ export const DidaptEngine = {
       );
     const lesson = await accessibleLesson(db, state.lesson.id, userId);
     await requireUnlocked(db, lesson, userId);
+    if (op.tool === "adapt_lesson" && !op.format) {
+      const edition = await editLesson(db, userId, lesson, context.request);
+      return {
+        tool: op.tool,
+        status: "applied",
+        lessonEdition: edition,
+        url: "/course/" + lesson.course_id + "?lesson=" + encodeURIComponent(lesson.id) + "#lesson-explanation",
+        summary: "DidApt сохранил изменённое объяснение в вашем уроке. Откройте шаг «Разберитесь», чтобы его прочитать.",
+      };
+    }
     const raw = await db.get(
       "SELECT * FROM exercises WHERE lesson_id=? AND user_id IS NULL AND phase IS NULL ORDER BY id LIMIT 1",
       [lesson.id],
@@ -522,6 +535,16 @@ export function localIntent(
     return {
       operations: [{ tool: "generate_minigame", goal: message.slice(0, 500) }],
     };
+  const lessonContent = /урок|теори|(?:текст|разбор|объяснени)[^.!?]{0,40}(?:тем[уыое]|этот|текущ)/.test(m);
+  const editContent =
+    /(?:^|[\s,:;])(?:измени|поменяй|перепиши|переделай|переработай|перестрой|обнови|сократи|упрости|адаптируй|дополни|переформулируй|сделай)(?=$|[\s,.:;!?])/.test(m) ||
+    /добавь [^.!?]{0,28}пример/.test(m) ||
+    /(?:можешь|можно|надо|хочу|прошу|нужно|чтобы|попробуй)[^.!?]{0,40}(?:изменить|переписать|переделать|сократить|упростить|переработать|адаптировать)/.test(m);
+  if (lessonContent && editContent &&
+      !/^(?:почему|зачем|когда|где|что значит|как можно|как изменить)(?:\s|$)/u.test(m.trim()) &&
+      !/не (?:измени|переделывай|переписывай|меняй)|сделай.*(?:карточк|викторин|квиз|тест|схем|диаграм)/.test(m)) {
+    return { operations: [{ tool: "adapt_lesson", goal: message.slice(0, 500) }] };
+  }
   if (diagramRequest || (didaptRequest && !specificAction))
     return {
       operations: [{ tool: "create_diagram", goal: message.slice(0, 500) }],

@@ -17,6 +17,7 @@ import {
 import {designDraftSchema} from "./personal-design";
 import {personalComponentDraftSchema,personalReviewSchema} from "./personal-component-contract";
 import { primitiveNames } from "./types";
+import { lessonEditionSchema, lessonEditionReviewSchema } from "./lesson-edition-contract";
 type Schema = Record<string, any>;
 const text = { type: "string" };
 const number = { type: "number" };
@@ -62,6 +63,8 @@ const activeQuestion = object({
   explanation: text,
 });
 export const codexOutputSchemas: Record<string, Schema> = {
+  personal_lesson: z.toJSONSchema(lessonEditionSchema),
+  personal_lesson_review: z.toJSONSchema(lessonEditionReviewSchema),
   personal_design: z.toJSONSchema(designDraftSchema),
   personal_component: z.toJSONSchema(personalComponentDraftSchema),
   personal_component_review: z.toJSONSchema(personalReviewSchema),

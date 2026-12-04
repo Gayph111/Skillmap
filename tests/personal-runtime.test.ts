@@ -24,6 +24,8 @@ import {
   redeemDeviceCode,
 } from "../lib/personal-api";
 import { assistantChat, assistantHistory } from "../lib/assistant-service";
+import { lessonEdition } from "../lib/lesson-edition";
+import { ensureLessonConsistency } from "../lib/learning-consistency";
 import { updateBKT, traceBKT } from "../lib/bkt";
 import {
   validateArtifact,
@@ -224,6 +226,48 @@ test("Assistant executes real tools once, previews complex widgets, explains the
     f.close();
   }
 });
+test("A mentor rewrite appears as the owner's actual lesson edition and failed drafts remain private", async () => {
+  const f = await fixture();
+  const complete = DemoAIProvider.prototype.complete;
+  const body = "## Коротко о дробях\n\nЧислитель показывает число взятых частей, а знаменатель — сколько одинаковых частей составляет целое.";
+  const lesson = (await f.db.get("SELECT * FROM lessons WHERE id='algebra-l0'"))!;
+  const request = {
+    courseId: lesson.course_id,
+    lessonId: lesson.id,
+    message: "Перепиши теорию урока простыми словами",
+    requestId: randomUUID(),
+  };
+  let reject = false;
+  try {
+    await ensureLessonConsistency(f.db, "a", lesson);
+    DemoAIProvider.prototype.complete = async function (role, input) {
+      if (role === "personal_lesson") {
+        assert.equal(input.previousEdition, reject ? body : null);
+        return JSON.stringify({ body: reject ? body + "\n\nНепроверенный абзац из второй попытки." : body });
+      }
+      if (role === "personal_lesson_review")
+        return JSON.stringify({ approved: !reject, issues: reject ? ["Нужно исправить объяснение."] : [] });
+      return complete.call(this, role, input);
+    };
+    const applied = await assistantChat(f.db, "a", request);
+    assert.equal(applied.actions[0].tool, "adapt_lesson");
+    assert.equal(applied.actions[0].status, "applied");
+    assert.equal(applied.actions[0].lessonEdition.body, body);
+    assert.deepEqual(await lessonEdition(f.db, "a", lesson), applied.actions[0].lessonEdition);
+    assert.equal(await lessonEdition(f.db, "b", lesson), null);
+    assert.equal((await f.db.get("SELECT content FROM lessons WHERE id=?", [lesson.id]))?.content, lesson.content);
+    assert.equal((await assistantChat(f.db, "a", request)).id, applied.id);
+    reject = true;
+    const failed = await assistantChat(f.db, "a", { ...request, requestId: randomUUID() });
+    assert.equal(failed.actions[0].status, "failed");
+    assert.equal(failed.actions[0].lessonEdition, undefined);
+    assert.equal((await lessonEdition(f.db, "a", lesson))?.body, body);
+  } finally {
+    DemoAIProvider.prototype.complete = complete;
+    f.close();
+  }
+});
+
 test("Device link codes are one-use, expire and never expose the browser session token", async () => {
   const f = await fixture();
   try {

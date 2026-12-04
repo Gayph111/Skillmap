@@ -92,6 +92,7 @@ import {
   runCoachingStep,
 } from "@/lib/lesson-coaching";
 import { repairComponent } from "@/lib/repair";
+import { lessonEdition } from "@/lib/lesson-edition";
 import { ensureSeed, insertCourse } from "@/lib/seed";
 import {
   requireUser,
@@ -539,6 +540,7 @@ async function getRoute(request: Request, context: Context) {
         didaptAvailable: engineEnabled(),
         artifacts: await artifactsView(db, user.id, lesson.id),
         lesson: { ...lesson, exercises: exercises.map(publicExercise) },
+        lessonEdition: await lessonEdition(db, user.id, lesson),
         study: await studyView(db, lesson, user.id),
         diagrams: await diagramsForLesson(db, user.id, lesson),
         course,

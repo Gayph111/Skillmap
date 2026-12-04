@@ -195,7 +195,7 @@ export async function database(): Promise<DB> {
       if (!automatic) {
         if (
           !(await db.get(
-            "SELECT version FROM schema_migrations WHERE version=13",
+            "SELECT version FROM schema_migrations WHERE version=14",
           ))
         )
           throw Error("Apply the database migrations before serving requests.");
