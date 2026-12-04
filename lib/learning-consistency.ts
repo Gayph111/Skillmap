@@ -7,6 +7,7 @@ import { recordTrace } from "./system-traces";
 import { updateBKT, bktParameters } from "./bkt";
 import {
   registrySchema,
+  conceptSchema,
   registryRepairSchema,
   consistencyReviewSchema,
   consistencyBundleSchema,
@@ -235,6 +236,11 @@ export class RegistryDraftReady extends HttpError {
     super(425, "Черновик части реестра сохранён. Начинаем проверку определений…");
   }
 }
+const registryExplanations = z.object({
+  concepts: z.array(conceptSchema.pick({
+    id: true, aliases: true, definition: true, simpleExplanation: true, example: true,
+  })).min(1).max(10),
+}).strict();
 
 type RegistryReport = Partial<ConsistencyReview> & { structuralErrors?: string[] };
 function registryFeedback(report: RegistryReport) {
@@ -383,10 +389,34 @@ export async function buildRegistry(
     const repaired = repairing
       ? await repairRegistryDraft(input, candidate, feedback, remaining(180000))
       : undefined;
+    let draft = resume ? candidate : repaired;
+    if (!draft && input.compact && selected) {
+      const concepts = selected as (DomainMap["concepts"][number] & RegistryNode)[];
+      const lessonIds = new Set(concepts.map((concept) => concept.firstLessonId));
+      const lessons = (input.lessons as Row[]).filter((lesson) => lessonIds.has(lesson.id));
+      const notes = registryExplanations.parse(await ai("concept_registry", {
+        course: input.course,
+        selectedConcepts: concepts,
+        lessons: lessons.map(({ id, title, objective }) => ({ id, title, objective })),
+        previousCandidate: candidate,
+        feedback,
+        requestTimeoutMs: remaining(100000),
+      }, registryExplanations));
+      const byId = new Map(notes.concepts.map((note) => [note.id, note]));
+      if (notes.concepts.length !== concepts.length || concepts.some((c) => !byId.has(c.id)))
+        throw new HttpError(422, "В ответе недостаёт понятий из этой части программы.");
+      draft = { concepts: concepts.map((c) => ({
+        ...byId.get(c.id),
+        title: c.title,
+        prerequisites: c.prerequisites,
+        related: c.related,
+        firstLessonId: c.firstLessonId,
+        difficulty: c.difficulty,
+        criteria: c.criteria,
+      })) };
+    }
     const output = registrySchema.parse(
-      resume
-        ? candidate
-        : repaired ?? await ai(
+      draft ?? await ai(
             "concept_registry",
             {
               ...input,
@@ -445,16 +475,24 @@ export async function buildRegistry(
         );
     }
     onReview?.();
+    const reviewLessons = input.compact
+      ? lessons.filter((lesson) => output.concepts.some((c) => c.firstLessonId === lesson.id))
+        .map(({ id, title, objective, position }) => ({ id, title, objective, position }))
+      : lessons;
+    const relevantIds = new Set(output.concepts.flatMap((c) => c.prerequisites));
+    const reviewContext = input.compact
+      ? existing.filter((c) => relevantIds.has(c.id))
+      : existing;
     const judgment = consistencyReviewSchema.parse(
       await ai(
         "consistency_review",
         {
           kind: "registry",
           registry: output,
-          existingConcepts: existing.filter((c) => "definition" in c),
-          plannedConcepts: existing.filter((c) => !("definition" in c)),
-          lessonPlan: lessons,
-          domain: input.domain,
+          existingConcepts: reviewContext.filter((c) => "definition" in c),
+          plannedConcepts: reviewContext.filter((c) => !("definition" in c)),
+          lessonPlan: reviewLessons,
+          domain: input.compact ? input.domain.domain : input.domain,
           requestTimeoutMs: remaining(jobId ? 120000 : 45000),
         },
         consistencyReviewSchema,
@@ -759,6 +797,7 @@ export async function reviewConsistency(
   override?: CourseConcept[],
   requestTimeoutMs = 90000,
   referenceExercise?: ConsistencyBundle["exercises"][number],
+  acceptExplainedConcepts = false,
 ) {
   const start = Date.now(),
     context = await knowledgeContext(db, userId, lesson, override);
@@ -789,14 +828,15 @@ export async function reviewConsistency(
   const errors = registryErrors(registry, lessons);
   // Active cards may already teach a focused subskill missing from the course registry.
   // Require the independent review AND actual definition/example quotes before accepting it.
-  const activeContext = kind === "active" ? {
+  const canIntroduce = kind === "active" || acceptExplainedConcepts;
+  const activeContext = canIntroduce ? {
     ...context,
     registry: [...context.registry, ...newConcepts.map((c) => ({
       ...c, state: "NOT_INTRODUCED", diagnosticConfirmed: false, placement: "current" as const,
     }))],
   } : context;
   errors.push(...alignmentErrors(report, activeContext, bundle));
-  if (kind === "active") {
+  if (canIntroduce) {
     for (const c of newConcepts)
       if (report.usage.find((u) => u.conceptId === c.id)?.mode !== "introduced")
         errors.push("Дополнительное понятие нужно объяснить с примером: " + c.title);

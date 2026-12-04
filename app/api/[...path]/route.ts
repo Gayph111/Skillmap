@@ -1,3 +1,4 @@
+import { after } from "next/server";
 import {completeLesson} from "@/lib/lesson-completion";
 import { generateDiagnostic, storedQuestions } from "@/lib/diagnostic";
 import { diagramsForLesson } from "@/lib/learning-diagram";
@@ -758,6 +759,7 @@ async function postRoute(request: Request, context: Context) {
           .strict()
           .parse(input);
         const lesson = await accessibleLesson(db, a.lessonId, user.id);
+        await requireUnlocked(db, lesson, user.id);
         const c = await accessibleCourse(db, lesson.course_id, user.id);
         if (c.user_id !== user.id)
           throw new HttpError(
@@ -779,11 +781,19 @@ async function postRoute(request: Request, context: Context) {
       }
       const id = z.string().uuid().parse(p[1]),
         a = z
-          .object({ action: z.enum(["advance", "publish", "cancel", "retry"]) })
+          .object({ action: z.enum(["start", "advance", "publish", "cancel", "retry"]) })
           .strict()
           .parse(input);
       if (a.action === "advance")
         return respond(await advanceGenerationJob(db, user.id, id));
+      if (a.action === "start") {
+        const job = await generationJobView(db, user.id, id);
+        if (job.status === "pending" || (job.status === "running" && job.leaseUntil <= Date.now()))
+          after(() => withDatabaseRequest(async () => {
+            await advanceGenerationJob(await database(), user.id, id);
+          }, true));
+        return respond(job, 202);
+      }
       if (a.action === "publish")
         return respond(await publishCurriculum(db, user.id, id));
       if (a.action === "cancel")

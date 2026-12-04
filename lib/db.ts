@@ -116,11 +116,12 @@ const globalDb = globalThis as unknown as {
 const requestDatabase = new AsyncLocalStorage<DatabaseLifecycle>();
 export async function withDatabaseRequest<T>(
   work: () => Promise<T>,
+  fresh = false,
 ): Promise<T> {
   if (
     process.env.VERCEL !== "1" ||
     !process.env.DATABASE_URL?.startsWith("postgres") ||
-    requestDatabase.getStore()
+    (!fresh && requestDatabase.getStore())
   )
     return work();
   const state: DatabaseLifecycle = {};

@@ -36,6 +36,59 @@ import type {
 } from "../lib/lce-contracts";
 import { topicCatalog, topicSupport } from "../lib/topic-support";
 process.env.AI_PROVIDER = "demo";
+
+test("A lesson repairs saved exercises and reviewer findings before publication", async () => {
+  const f = await fixture();
+  const original = DemoAIProvider.prototype.complete;
+  try {
+    await f.db.run(
+      "INSERT INTO curriculum_versions(id,user_id,course_id,version,blueprint,verification,status,created_at) VALUES(?,?,?,?,?,?,?,?)",
+      ["test-version", "a", "course", 1, JSON.stringify({ intent: "Переменные" }), "{}", "published", Date.now()],
+    );
+    await f.db.run(
+      "INSERT INTO lesson_plans(lesson_id,version_id,blueprint,updated_at) VALUES(?,?,?,?)",
+      ["lesson0", "test-version", "{}", Date.now()],
+    );
+    let writers = 0, reviews = 0;
+    DemoAIProvider.prototype.complete = async function (role, input) {
+      if (role === "lesson_material") {
+        writers++;
+        if (writers === 2) assert.equal(input.repair.issues[0].path, "practice.0.answer");
+        if (writers === 3) assert.match(input.reviewIssues[0].message, /пошаговый пример/);
+        const exercise = {
+          kind: "choice", prompt: "Какое значение хранит x после x = 7?",
+          options: ["7", "0"], answer: writers === 1 ? "x=7" : "7",
+          calculation: null, hint: "Прочитайте правую часть", explanation: "Семь — значение справа.",
+          rubric: [],
+        };
+        return JSON.stringify({
+          objective: "Прочитать простое присваивание",
+          explanation: "Присваивание связывает имя переменной со значением справа от знака равенства. Например, после x = 4 у имени x есть значение 4. Когда программа обращается к имени x, она получает именно сохранённое значение, а не само имя.",
+          examples: [{ title: "Имя и значение", problem: "Что даёт x = 4?", steps: ["Находим число справа", "Связываем x с числом 4"] }],
+          misconceptions: ["Имя переменной отличается от её значения."],
+          practice: [exercise, { ...exercise, prompt: "Что хранит y после y = 0?", answer: "0" }],
+          criteria: ["Правильно извлечь значение из присваивания"],
+        });
+      }
+      if (role === "consistency_review" && ++reviews === 1) return JSON.stringify({
+        approved: false, usage: [], assessments: [], additionalConcepts: [],
+        violations: [{ code: "missing_example", target: "examples", conceptIds: ["variable"], detail: "Добавьте пошаговый пример присваивания." }],
+      });
+      return original.call(this, role, input);
+    };
+    const job = await createGenerationJob(f.db, "a", "lesson", {}, "lesson0");
+    let state = job;
+    for (let i = 0; i < 6 && state.status === "pending"; i++)
+      state = await advanceGenerationJob(f.db, "a", job.id);
+    assert.equal(state.status, "completed");
+    assert.equal(writers, 3);
+    assert.equal(reviews, 2);
+    assert.equal((await f.db.get("SELECT status FROM lesson_plans WHERE lesson_id='lesson0'"))?.status, "ready");
+  } finally {
+    DemoAIProvider.prototype.complete = original;
+    f.close();
+  }
+});
 async function fixture() {
   const file = new DatabaseSync(":memory:");
   file.exec("PRAGMA foreign_keys=ON");

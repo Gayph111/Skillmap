@@ -23,6 +23,11 @@ import rehypeKatex from "rehype-katex";
 import type { Skill, Course, Row } from "@/lib/types";
 import { ru } from "@/lib/ru";
 import { TermText } from "./course-glossary";
+export class RequestError extends Error {
+  constructor(message: string, public readonly status: number) {
+    super(message);
+  }
+}
 export async function api(
   path: string,
   body?: any,
@@ -40,7 +45,7 @@ export async function api(
     });
     const data = await r.json().catch((error: unknown) => {
       if (r.status === 504)
-        throw new Error("Сервер не успел ответить. Сохранённая работа доступна.");
+        throw new RequestError("Сервер не успел ответить. Сохранённая работа доступна.", 504);
       throw error;
     });
     if (r.status === 425 && body === undefined) {
@@ -48,7 +53,7 @@ export async function api(
       await new Promise((resolve) => setTimeout(resolve, 1500));
       continue;
     }
-    if (!r.ok) throw Error(data.error || "Не удалось выполнить запрос.");
+    if (!r.ok) throw new RequestError(data.error || "Не удалось выполнить запрос.", r.status);
     return data;
   }
   throw Error(

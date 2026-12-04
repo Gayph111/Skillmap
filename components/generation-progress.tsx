@@ -38,11 +38,24 @@ export function GenerationProgress({
     [busy, setBusy] = useState(false);
   const pending = useRef(false),
     finished = useRef(false);
+  const [reload, setReload] = useState(0);
   useEffect(() => {
-    api("generation/" + jobId)
-      .then(setJob)
-      .catch((e) => setError(e.message));
-  }, [jobId]);
+    let active = true;
+    async function read() {
+      for (let attempt = 0; active && attempt < 3; attempt++) {
+        try {
+          const current = await api("generation/" + jobId);
+          if (active) { setJob(current); setError(""); }
+          return;
+        } catch {
+          if (attempt < 2) await new Promise((resolve) => setTimeout(resolve, 1200 * (attempt + 1)));
+        }
+      }
+      if (active) setError("Не удалось получить состояние. Готовые части сохранены.");
+    }
+    void read();
+    return () => { active = false; };
+  }, [jobId, reload]);
   useEffect(() => {
     if (!job) return;
     if (job.status === "completed" && !finished.current) {
@@ -64,7 +77,7 @@ export function GenerationProgress({
       try {
         const next =
           pendingJob.status === "pending" || pendingJob.leaseUntil < Date.now()
-            ? await api("generation/" + jobId, { action: "advance" })
+            ? await api("generation/" + jobId, { action: "start" })
             : await api("generation/" + jobId);
         if (live) {
           setJob(next);
@@ -88,9 +101,8 @@ export function GenerationProgress({
     }
     timer = setTimeout(
       poll,
-      job.status === "running" || job.errorCode === "capacity" || timedOut(job.errorCode)
-        ? 4000
-        : 600,
+      job.status === "running" ? 2800 :
+        job.errorCode === "capacity" || job.errorCode === "provider_error" || timedOut(job.errorCode) ? 4500 : 250,
     );
     return () => {
       live = false;
@@ -118,7 +130,13 @@ export function GenerationProgress({
     }
   }
   if (!job)
-    return <p role="status">{error || "Открываем сохранённое задание…"}</p>;
+    return <div>
+      <p role="status">{error || "Открываем сохранённое задание…"}</p>
+      {error && <button className="button quiet" onClick={() => {
+        setError("");
+        setReload((value) => value + 1);
+      }}>Повторить подключение</button>}
+    </div>;
   const blueprint = job.result?.blueprint,
     plan = blueprint?.plan,
     timeout = timedOut(job.errorCode),
@@ -129,7 +147,7 @@ export function GenerationProgress({
   return (
     <section className="generation-workspace generation-progress">
       <div className="eyebrow">
-        {job.kind === "curriculum" ? "CURRICULUM ENGINE" : "ПОДГОТОВКА УРОКА"}
+        {job.kind === "curriculum" ? "ПОДГОТОВКА КУРСА" : "ПОДГОТОВКА УРОКА"}
       </div>
       <h1>
         {job.status === "review"
@@ -207,14 +225,20 @@ export function GenerationProgress({
         </p>
       )}
       {job.errorCode && !job.registryRepairing && !timeout && (
-        <p className="error" role="alert">
+        <p className={job.status === "failed" ? "error" : "muted"} role={job.status === "failed" ? "alert" : "status"}>
           {job.errorCode === "capacity"
             ? "Ожидаем свободный запрос к ИИ."
             : job.errorCode === "daily_budget"
               ? "Дневной лимит ИИ исчерпан; завершённые этапы сохранены."
-              : job.errorCode === "schema_validation_failed"
-                ? "ИИ вернул поля, не соответствующие формату этапа. Повторите исправление: предыдущая работа сохранена."
-                : job.errorCode}
+              : ["provider_error", "empty_response"].includes(job.errorCode)
+                ? (job.status === "failed"
+                  ? "Провайдер ИИ не ответил. Продолжите с сохранённого этапа."
+                  : "Связь с ИИ прервалась. Автоматически повторяем текущий шаг.")
+                : job.errorCode === "schema_validation_failed"
+                  ? (job.status === "failed"
+                    ? "Последний шаг не прошёл проверку. Готовые части сохранены."
+                    : "Исправляем замечания к текущему шагу.")
+                  : job.errorCode}
         </p>
       )}
       {job.registryIssues?.length > 0 && (

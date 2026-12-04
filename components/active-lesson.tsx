@@ -9,7 +9,7 @@ import {
   RotateCcw,
   Sparkles,
 } from "lucide-react";
-import { api, RichText } from "./ui";
+import { api, RequestError, RichText } from "./ui";
 import { Practice } from "./practice";
 import { LearningLab } from "./learning-labs";
 import type { Exercise, Row } from "@/lib/types";
@@ -25,7 +25,11 @@ const requests = new Map<string, Promise<Row>>();
 export function loadExperience(lessonId: string): Promise<Row> {
   let request = requests.get(lessonId);
   if (!request) {
-    request = api(`lessons/${lessonId}/experience`, {});
+    request = api(`lessons/${lessonId}/experience`, {}).catch(async (error) => {
+      if (!(error instanceof TypeError || (error instanceof RequestError && error.status >= 500))) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 1500));
+      return api(`lessons/${lessonId}/experience`, {});
+    });
     requests.set(lessonId, request);
     request.finally(() => requests.delete(lessonId)).catch(() => {});
   }
@@ -408,14 +412,14 @@ export function ActiveLesson({
         ))}
       </nav>
       {preparing && (
-        <p className="experience-status" role="status">
-          <span className="spinner" /> Наставник готовит задания по этой теме.
-          Пока можно исследовать модель, открыть конспект или решать практику.
-        </p>
+        <div className="experience-status">
+          <p role="status"><span className="spinner" /> Готовим дополнительные интерактивные шаги.</p>
+          {stage < 4 && <button className="button quiet" onClick={() => go(4)}>Перейти к готовой практике</button>}
+        </div>
       )}
       {error && (
         <div className="experience-error" role="alert">
-          <p>{error}</p>
+          <p>{!pack && stage < 4 ? "Дополнительные задания пока недоступны. Конспект и практика уже готовы." : error}</p>
           <button className="button quiet" onClick={() => setPanel("brief")}>
             Открыть готовый конспект
           </button>
@@ -427,6 +431,9 @@ export function ActiveLesson({
             >
               Повторить подготовку
             </button>
+          )}
+          {!pack && stage < 4 && (
+            <button className="button quiet" onClick={() => go(4)}>Перейти к готовой практике</button>
           )}
         </div>
       )}

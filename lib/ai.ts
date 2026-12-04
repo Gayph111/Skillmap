@@ -63,6 +63,11 @@ export function isAITimeout(error: unknown) {
   return (error instanceof GatewayError || error instanceof CodexError) &&
     error.code === "timeout";
 }
+export function isTransientAIError(error: unknown) {
+  return error instanceof GatewayError &&
+    (error.code === "empty_response" ||
+      (error.code === "provider_error" && (error.status === 429 || error.status >= 500)));
+}
 export interface AIProvider {
   readonly name: string;
   complete(role: Role, input: Row, jsonMode?: boolean): Promise<string>;
@@ -459,7 +464,14 @@ export async function aiWithFallback(
       }
     : undefined;
   const execute = async (safe: Row) => {
-    const result = await completeWithFallback(role, safe, jsonMode);
+    const start = Date.now();
+    const result = await completeWithFallback(role, safe, jsonMode).catch(async (error) => {
+      if (Date.now() - start > 8000 || !isTransientAIError(error) ||
+          !(role.startsWith("curriculum_") || role.startsWith("concept_registry") ||
+            ["lesson", "lesson_material", "consistency_review"].includes(role))) throw error;
+      await new Promise((resolve) => setTimeout(resolve, 750));
+      return completeWithFallback(role, safe, jsonMode);
+    });
     return schema
       ? { ...result, content: JSON.stringify(parseModelJSON(result.content)) }
       : result;

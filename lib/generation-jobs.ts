@@ -1,11 +1,11 @@
-import { AIContractError, parseModelJSON } from "./ai-contract";
+import { AIContractError, parseModelJSON, type ContractIssue } from "./ai-contract";
 import { z } from "zod";
 import { randomUUID, createHash } from "node:crypto";
 import { json, type DB } from "./db";
 import type { Row } from "./types";
 import { HttpError } from "./auth";
 import { GatewayError } from "./ai-gateway";
-import { aiWithFallback, isAITimeout, type Role } from "./ai";
+import { aiWithFallback, isAITimeout, isTransientAIError, type Role } from "./ai";
 import { withOperation } from "./operation-context";
 import { recordTrace } from "./system-traces";
 import {
@@ -28,7 +28,7 @@ import { accessibleLesson, enroll } from "./service";
 import {
   buildRegistry,
   saveConcepts,
-  repairAndReview,
+  reviewConsistency,
   persistAlignment,
   lceHash,
   conceptEvent,
@@ -212,6 +212,7 @@ async function contextFor(db: DB, job: Row) {
   return {
     input,
     steps: result,
+    materialSavedAt: steps.find((s) => s.ordinal === 0)?.created_at ?? 0,
     intent: result[0],
     domain: result[2]?.domain || result[1],
     blueprint: result[6] || result[3],
@@ -280,40 +281,38 @@ export function reviewBlocking(review: Row) {
 
 export function validateLessonMaterial(raw: unknown) {
   const material = lessonMaterialSchema.parse(raw);
-  let independent = false;
-  for (const ex of material.practice) {
+  const issues: ContractIssue[] = [];
+  for (const [index, ex] of material.practice.entries()) {
+    const invalid = (field: string, message: string) =>
+      issues.push({ path: `practice.${index}.${field}`, code: "invalid_exercise", message });
+    if (ex.kind === "choice") {
+      ex.options = ex.options.map((option) => option.trim());
+      ex.answer = String(ex.answer).trim();
+    }
     if (
       ex.kind === "choice" &&
       (ex.options.length < 2 ||
         !ex.options.includes(String(ex.answer)) ||
         new Set(ex.options).size !== ex.options.length)
     )
-      throw new HttpError(422, "Варианты ответа не соответствуют проверке.");
+      invalid("answer", "Ответ должен совпадать с одним из разных вариантов.");
     if (ex.kind === "number") {
-      if (!ex.calculation || /[a-z]/i.test(ex.calculation))
-        throw new HttpError(
-          422,
-          "Для числового ответа нужно независимое арифметическое вычисление.",
-        );
-      const value = expressionValue(ex.calculation, 0, 0);
-      if (
-        !Number.isFinite(Number(ex.answer)) ||
-        Math.abs(value - Number(ex.answer)) > 1e-6
-      )
-        throw new HttpError(422, "Арифметическая проверка ответа не пройдена.");
+      let value = NaN;
+      if (ex.calculation && /^[\d.\s()+*/-]+$/.test(ex.calculation))
+        try { value = expressionValue(ex.calculation, 0, 0); } catch { /* Invalid arithmetic. */ }
+      if (!String(ex.answer).trim() || !Number.isFinite(Number(ex.answer)) ||
+          !Number.isFinite(value) || Math.abs(value - Number(ex.answer)) > 1e-6)
+        invalid("calculation", "Укажите арифметическое выражение из чисел, которое даёт правильный ответ.");
     }
     if (
       ["open", "explain", "project"].includes(ex.kind) &&
       ex.rubric.length < 2
     )
-      throw new HttpError(422, "Открытому заданию нужны измеримые критерии.");
-    if (["choice", "number", "text"].includes(ex.kind)) independent = true;
+      invalid("rubric", "Укажите минимум два измеримых критерия.");
   }
-  if (!independent)
-    throw new HttpError(
-      422,
-      "Нет независимо проверяемого закрытого упражнения.",
-    );
+  if (!material.practice.some((ex) => ["choice", "number", "text"].includes(ex.kind)))
+    issues.push({ path: "practice", code: "missing_closed_exercise", message: "Добавьте независимо проверяемое закрытое упражнение." });
+  if (issues.length) throw new AIContractError(material, issues);
   return material;
 }
 export async function advanceGenerationJob(db: DB, userId: string, id: string) {
@@ -323,11 +322,10 @@ export async function advanceGenerationJob(db: DB, userId: string, id: string) {
       if (!row) throw new HttpError(404, "Задание не найдено.");
       if (["completed", "review", "cancelled", "failed"].includes(row.status))
         return row;
-      if (row.lease_until > Date.now())
-        throw new HttpError(409, "Текущий этап уже выполняется.");
+      if (row.lease_until > Date.now()) return row;
       const claimed = await tx.get(
         "UPDATE generation_jobs SET status='running',lease_token=?,lease_until=?,attempts=attempts+1,updated_at=? WHERE id=? AND lease_until<=? RETURNING *",
-        [token, Date.now() + 270000, Date.now(), id, Date.now()],
+        [token, Date.now() + 225000, Date.now(), id, Date.now()],
       );
       if (!claimed)
         throw new HttpError(409, "Этап уже занят другим обработчиком.");
@@ -446,6 +444,23 @@ export async function advanceGenerationJob(db: DB, userId: string, id: string) {
           } else if (skipAssessment) {
             role = finalAssessmentRole;
             output = context.steps[4];
+          } else if ((job.stage === 4 || job.stage === 7) && context.input.intakeId) {
+            // These are specifications. Each actual exercise is written and verified with its lesson.
+            const lessons = lessonAssessmentBatchSchema.parse({
+              lessons: context.blueprint.modules.flatMap((m: Row) =>
+                m.lessons.map((l: Row) => ({
+                  lessonId: l.id,
+                  format: l.kind === "project" ? "project" : "mixed",
+                  independentCheck: l.objective,
+                  rubric: l.criteria,
+                })),
+              ),
+            }).lessons;
+            role = finalAssessmentRole;
+            input = finalAssessmentInput(
+              context, lessons, previousCandidate?.role === role ? input.repair : undefined,
+            );
+            output = { lessons, finalAssessment: await generateFinalAssessment(input) };
           } else if (job.stage === 4 || job.stage === 7) {
             const baseOrdinal = 1000 + job.stage * 100,
               allLessons = context.blueprint.modules.flatMap(
@@ -772,7 +787,43 @@ export async function advanceGenerationJob(db: DB, userId: string, id: string) {
             );
             const size = 10,
               total = Math.ceil(registryConcepts.length / size);
-            if (chunks.length < total) {
+            if (chunks.length < total && context.input.intakeId) {
+              const present = new Set(chunks.map((c) => c.ordinal));
+              const outstanding = Array.from({ length: total }, (_, index) => index)
+                .filter((index) => !present.has(2200 + index)).slice(0, 3);
+              role = "concept_registry";
+              const results = await Promise.allSettled(outstanding.map(async (index) => {
+                const selectedConcepts = registryConcepts.slice(index * size, (index + 1) * size);
+                const selectedIds = new Set(selectedConcepts.map((c) => c.id));
+                const concepts = await buildRegistry(db, userId, {
+                  compact: true,
+                  domain,
+                  course: { title: blueprint.title, goal: context.input.goal },
+                  lessons,
+                  selectedConcepts,
+                  existingConcepts: registryConcepts.filter((c) => !selectedIds.has(c.id)),
+                }, id, () => { registryReviewStarted = true; });
+                await db.tx(async (tx) => {
+                  const current = await lockJob(tx, id, userId);
+                  if (current?.lease_token !== token || current.status !== "running")
+                    throw new HttpError(409, "Сохранённый этап уже изменён.");
+                  await tx.run(
+                    "INSERT INTO generation_steps(id,job_id,ordinal,role,input_hash,output,status,duration_ms,created_at) VALUES(?,?,?,?,?,?,?,?,?) ON CONFLICT(job_id,ordinal) DO UPDATE SET input_hash=excluded.input_hash,output=excluded.output,duration_ms=excluded.duration_ms,created_at=excluded.created_at",
+                    [randomUUID(), id, 2200 + index, role, registryHash, JSON.stringify({ concepts }),
+                      "completed", Date.now() - start, Date.now()],
+                  );
+                });
+                return concepts;
+              }));
+              const errors = results.flatMap((r) => r.status === "rejected" ? [r.reason] : []);
+              const blocking = errors.find((error) => !(error instanceof RegistryDraftReady));
+              if (blocking) throw blocking;
+              if (errors.length || chunks.length + outstanding.length < total)
+                throw new RegistryDraftReady();
+              for (const result of results)
+                if (result.status === "fulfilled") registry.push(...result.value);
+              role = stage[0];
+            } else if (chunks.length < total) {
               const selected = registryConcepts.slice(
                   chunks.length * size,
                   (chunks.length + 1) * size,
@@ -843,68 +894,86 @@ export async function advanceGenerationJob(db: DB, userId: string, id: string) {
             ))!;
           if (!plan) throw new HttpError(404, "План урока не найден.");
           const previous = context.steps[0];
-          role = job.stage === 0 ? "lesson_material" : "curriculum_verifier";
-          const schema =
-            job.stage === 0 ? lessonMaterialSchema : curriculumReviewSchema;
-          input = {
-            course: json(plan.course_blueprint).intent,
-            lessonPlan: json(plan.blueprint),
-            material: previous || null,
-            schema: z.toJSONSchema(schema),
-            constraints:
-              "Only prepare this lesson. Closed answers must be independently checkable. No personal data or invented sources.",
-          };
           const { knowledgeContext } = await import("./learning-consistency");
-          input.learningConsistency = await knowledgeContext(
-            db,
-            userId,
-            lesson,
-          );
           const failedCandidate = await db.get(
-            "SELECT candidate,issues FROM generation_candidates WHERE job_id=? AND stage=? ORDER BY created_at DESC LIMIT 1",
-            [job.id, job.stage],
+            "SELECT candidate,issues,role FROM generation_candidates WHERE job_id=? AND stage=? ORDER BY created_at DESC LIMIT 1",
+            [id, job.stage],
           );
-          if (failedCandidate && job.error_code === "schema_validation_failed")
-            input.repair = {
-              candidate: json(failedCandidate.candidate),
-              issues: json(failedCandidate.issues, []),
-              instruction:
-                "Repair schema issues and preserve facts. Return only required JSON.",
+          const reviewFeedback = job.stage === 1 && await db.get(
+            "SELECT issues FROM generation_candidates WHERE job_id=? AND stage=1 AND role='consistency_review' AND created_at>? ORDER BY created_at DESC LIMIT 1",
+            [id, context.materialSavedAt],
+          );
+          if (job.stage === 0 || reviewFeedback) {
+            role = "lesson_material";
+            input = {
+              course: json(plan.course_blueprint).intent,
+              lessonPlan: json(plan.blueprint),
+              learningConsistency: await knowledgeContext(db, userId, lesson),
+              reviewIssues: reviewFeedback ? json(reviewFeedback.issues) : undefined,
+              repair: failedCandidate?.role === role
+                ? { candidate: json(failedCandidate.candidate), issues: json(failedCandidate.issues) }
+                : previous ? { candidate: previous } : undefined,
+              schema: z.toJSONSchema(lessonMaterialSchema),
+              requestTimeoutMs: 100000,
             };
-          output = schema.parse(
-            parseModelJSON(
-              (await aiWithFallback(role, input, true, schema)).content,
-            ),
-          );
-          if (job.stage === 0) validateLessonMaterial(output);
-          else if (reviewBlocking(output))
-            throw new HttpError(
-              422,
-              "Проверка урока нашла существенные замечания. Материал не применён.",
-            );
-          if (job.stage === 1) {
+            output = validateLessonMaterial(parseModelJSON(
+              (await aiWithFallback(role, input, true, lessonMaterialSchema)).content,
+            ));
+            if (job.stage === 1) {
+              await db.tx(async (tx) => {
+                const current = await lockJob(tx, id, userId);
+                if (current?.lease_token !== token || current.status !== "running")
+                  throw new HttpError(409, "Сохранённый этап уже изменён.");
+                await tx.run(
+                  "UPDATE generation_steps SET output=?,input_hash=?,duration_ms=?,created_at=? WHERE job_id=? AND ordinal=0",
+                  [JSON.stringify(output), digest(input), Date.now()-start, Date.now(), id],
+                );
+                await tx.run(
+                  "UPDATE generation_jobs SET status='pending',lease_token=NULL,lease_until=0,error_code=NULL,updated_at=? WHERE id=?",
+                  [Date.now(), id],
+                );
+              });
+              return generationJobView(db, userId, id);
+            }
+          } else {
+            role = "consistency_review";
             const material = validateLessonMaterial(previous);
-            const theory = materialTheory(material);
-            const bundle = {
-              theory,
+            const bundle: ConsistencyBundle = {
+              theory: materialTheory(material),
               exercises: material.practice.map((ex, i) => ({
                 id: lesson.id + "-e" + i,
                 kind: ex.kind,
                 prompt: ex.prompt,
                 options: ex.options,
                 answerJson: JSON.stringify(ex.answer),
+                calculation: ex.calculation,
                 hint: ex.hint,
                 explanation: ex.explanation,
                 rubric: ex.rubric,
                 difficulty: json(plan.blueprint).difficulty ?? 0.5,
               })),
-            } as ConsistencyBundle;
-            const checked = await repairAndReview(db, userId, lesson, bundle);
+            };
+            input = { lessonId: lesson.id, material };
+            const checked = await reviewConsistency(
+              db, userId, lesson, bundle, "lesson", { objective: material.objective },
+              undefined, 90000, undefined, true,
+            );
+            if (!checked.approved) {
+              const findings = [
+                ...checked.report.violations.map((v) => ({ path: v.target || "material", code: v.code, message: v.detail })),
+                ...checked.errors.map((message) => ({ path: "material", code: "alignment", message })),
+              ];
+              throw new AIContractError(material, findings.length ? findings : [
+                { path: "material", code: "review", message: "Проверьте точность объяснения, примеров и ответов по плану урока." },
+              ]);
+            }
             output = {
-              ...output,
+              verdict: "accept",
+              expertReviewRequired: true,
               lceCheckId: checked.id,
               lceReport: checked.report,
-              consistencyBundle: checked.bundle,
+              consistencyBundle: bundle,
+              newConcepts: checked.newConcepts,
             };
           }
         }
@@ -1034,6 +1103,9 @@ export async function advanceGenerationJob(db: DB, userId: string, id: string) {
             registryPhase &&
             e instanceof RegistryReviewError &&
             job.attempts < registryAttemptLimit,
+          retryTransient = isTransientAIError(e) && job.attempts < 4,
+          retryLesson = job.kind === "lesson" && e instanceof AIContractError &&
+            job.attempts < (job.stage === 0 ? 3 : 6),
           code =
             retryRegistry
               ? registryContinuing
@@ -1052,7 +1124,8 @@ export async function advanceGenerationJob(db: DB, userId: string, id: string) {
           await tx.run(
             "UPDATE generation_jobs SET status=?,lease_token=NULL,lease_until=0,error_code=?,attempts=?,updated_at=? WHERE id=? AND lease_token=?",
             [
-              capacity || retryRegistry || retryTimeout || job.attempts < 2 ? "pending" : "failed",
+              capacity || retryRegistry || retryTimeout || retryTransient || retryLesson || job.attempts < 2
+                ? "pending" : "failed",
               code,
               capacity ? Math.max(0, job.attempts - 1) : job.attempts,
               Date.now(),
@@ -1116,6 +1189,7 @@ async function saveLessonMaterial(
     const lesson = (await db.get("SELECT * FROM lessons WHERE id=?", [
       lessonId,
     ]))!;
+    if (review.newConcepts?.length) await saveConcepts(db, lesson.course_id, review.newConcepts);
     await persistAlignment(
       db,
       userId,

@@ -17,6 +17,7 @@ import {
   exerciseBundle,
   requiredConceptGate,
   conceptEvent,
+  conceptsFor,
   alignedExercises,
   saveConcepts,
 } from "./learning-consistency";
@@ -123,8 +124,21 @@ export async function prepareExperience(db: DB, lesson: Row, userId: string) {
         let pack: z.infer<typeof experienceSchema> | undefined,
           provider = "",
           feedback: string[] = resume ? draft.feedback : [];
+        async function saveDraft(candidate: z.infer<typeof experienceSchema>, source: string, awaitingReview: boolean) {
+          await db.run(
+            "INSERT INTO lesson_experiences(lesson_id,source_hash,config,provider,created_at) VALUES(?,?,?,?,?) ON CONFLICT(lesson_id) DO UPDATE SET source_hash=excluded.source_hash,config=excluded.config,provider=excluded.provider,created_at=excluded.created_at WHERE lesson_experiences.provider='pending-review' OR lesson_experiences.source_hash<>excluded.source_hash",
+            [lesson.id, hash(lesson), JSON.stringify({
+              draft: candidate, feedback, violations, registry,
+              sourceExerciseId: raw.id, source, awaitingReview,
+            }), "pending-review", Date.now()],
+          );
+        }
         for (let pass = 0; pass < 3; pass++) {
-          const result = await aiWithFallback(
+          const awaitingReview = pass === 0 && resume && draft.awaitingReview;
+          const result = awaitingReview && saved.success ? {
+            content: JSON.stringify(saved.data),
+            provider: draft.source || "live",
+          } : await aiWithFallback(
             "lesson",
             {
               lesson: { title: lesson.title, content: lesson.content },
@@ -148,6 +162,11 @@ export async function prepareExperience(db: DB, lesson: Row, userId: string) {
             experienceSchema,
           );
           const candidate = experienceSchema.parse(JSON.parse(result.content));
+          // A timeout in the verifier must not discard the generated material.
+          if (!awaitingReview) {
+            registry ??= await conceptsFor(db, lesson.course_id);
+            await saveDraft(candidate, result.provider, true);
+          }
           const checked = await reviewConsistency(
             db,
             userId,
@@ -186,23 +205,7 @@ export async function prepareExperience(db: DB, lesson: Row, userId: string) {
             ...checked.errors,
             ...checked.report.violations.map((v) => v.detail),
           ];
-          // Rejected material remains private; a retry repairs this exact draft.
-          await db.run(
-            "INSERT INTO lesson_experiences(lesson_id,source_hash,config,provider,created_at) VALUES(?,?,?,?,?) ON CONFLICT(lesson_id) DO UPDATE SET source_hash=excluded.source_hash,config=excluded.config,provider=excluded.provider,created_at=excluded.created_at",
-            [
-              lesson.id,
-              hash(lesson),
-              JSON.stringify({
-                draft: candidate,
-                feedback,
-                violations,
-                registry,
-                sourceExerciseId: raw.id,
-              }),
-              "pending-review",
-              Date.now(),
-            ],
-          );
+          await saveDraft(candidate, result.provider, false);
         }
         if (!pack)
           throw new HttpError(
