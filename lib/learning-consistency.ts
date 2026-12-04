@@ -814,7 +814,8 @@ export async function reviewConsistency(
       consistencyReviewSchema,
     ),
   );
-  if (kind === "active") anchorActiveEvidence(report, lesson.id, bundle.theory);
+  if (kind === "active" || kind === "lesson_coaching")
+    anchorActiveEvidence(report, lesson.id, bundle.theory);
   const newIds = new Set(context.registry.map((c) => c.id)),
     newConcepts = report.additionalConcepts
       .filter((c) => !newIds.has(c.id))

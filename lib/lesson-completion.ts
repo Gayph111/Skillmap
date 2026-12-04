@@ -23,7 +23,7 @@ export async function completeLesson(db: DB, userId: string, input: unknown) {
   const lesson = await accessibleLesson(db, a.lessonId, userId);
   await requireUnlocked(db, lesson, userId);
   const passed = await db.get(
-    "SELECT a.id FROM exercise_attempts a JOIN exercises e ON e.id=a.exercise_id WHERE a.user_id=? AND e.lesson_id=? AND a.score>=0.6 AND (e.phase IS NULL OR e.phase='control') AND (e.id NOT LIKE 'active-%' OR e.id LIKE 'active-transfer-%')",
+    "SELECT a.id FROM exercise_attempts a JOIN exercises e ON e.id=a.exercise_id WHERE a.user_id=? AND e.lesson_id=? AND a.score>=0.6 AND (e.phase IS NULL OR e.phase IN ('control','lesson_transfer')) AND (e.id NOT LIKE 'active-%' OR e.id LIKE 'active-transfer-%')",
     [userId, lesson.id],
   );
   if (!passed)

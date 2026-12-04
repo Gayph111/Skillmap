@@ -4,6 +4,8 @@ import { compareForecast } from "./knowledge-engine";
 import { randomUUID } from "node:crypto";
 import { database, json, type DB } from "./db";
 import { HttpError } from "./auth";
+import { GatewayError } from "./ai-gateway";
+import { CodexError } from "./codex-client";
 import {
   initialModel,
   updateModel,
@@ -653,7 +655,8 @@ export async function attempt(userId: string, input: Row) {
           model,
         );
       } catch (error) {
-        if (!(error instanceof HttpError) || error.status !== 422) throw error;
+        if (!(error instanceof GatewayError || error instanceof CodexError ||
+          (error instanceof HttpError && error.status === 422))) throw error;
         // An optional rejected component must not undo the learner's valid answer.
         await recordTrace(
           tx,

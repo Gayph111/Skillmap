@@ -23,6 +23,7 @@ import {
   saveConcepts,
 } from "./learning-consistency";
 import { generationBudget } from "./generation-budget";
+import { lessonCoaching } from "./lesson-coaching";
 import {
   conceptSchema,
   type ConsistencyBundle,
@@ -66,6 +67,7 @@ export async function studyView(db: DB, lesson: Row, userId: string) {
   ]);
   return {
     experience: stored ? publicExperience(stored.pack) : null,
+    coaching: lesson.content?.trim() ? await lessonCoaching(db, lesson) : null,
     provider: stored?.provider,
     cards: stored?.pack.cards || quickCards(lesson.content),
     lab: labFor(lesson as any, course as any),

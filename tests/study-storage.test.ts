@@ -18,6 +18,7 @@ import {
 } from "../lib/study-service";
 import { accessibleLesson } from "../lib/service";
 import { DemoAIProvider } from "../lib/ai";
+import { prepareLessonCoaching } from "../lib/lesson-coaching";
 import {
   ensureLessonConsistency,
   conceptsFor,
@@ -57,6 +58,55 @@ async function fixture() {
   const lesson = (await db.get("SELECT * FROM lessons WHERE id='python-l0'"))!;
   return { db, lesson, close: () => sqlite.close() };
 }
+
+test("Reviewed applied activities retain distinct prompts, gradeable criteria and phase-specific alignment", async () => {
+  const f = await fixture();
+  const provider = process.env.AI_PROVIDER;
+  const complete = DemoAIProvider.prototype.complete;
+  process.env.AI_PROVIDER = "demo";
+  const mode = (prompt: string) => ({
+    prompt, reference: "Сложение складывает числа, а print выводит результат.",
+    rubric: ["Названо действие с числами", "Верно описан вывод результата"],
+    hint: "Определите, какое действие выполняется до вывода.",
+  });
+  let generationCount = 0;
+  try {
+    DemoAIProvider.prototype.complete = async function (role, input) {
+      if (role !== "lesson_coaching") return complete.call(this, role, input);
+      generationCount++;
+      return JSON.stringify({
+        walkthrough: {
+          scenario: "Выводим общее число деталей из двух коробок.",
+          steps: [
+            { action: "Сложите 4 и 2 в скобках функции print.", result: "Арифметическое выражение даёт число 6." },
+            { action: "Проверьте значение, которое получает print.", result: "В консоли появится число 6." },
+          ],
+        },
+        mistake: mode("Новичок написал два вызова print и видит две строки вместо одной суммы. Что измените?"),
+        teach: mode("Объясните напарнику, почему print получает результат выражения, а не само выражение."),
+        apply: mode("В двух контейнерах 4 и 6 карандашей. Напишите команду для вывода общего количества."),
+      });
+    };
+    const result = await prepareLessonCoaching(f.db, "alice", f.lesson);
+    assert.equal(result.mistake.kind, "explain");
+    assert.notEqual(result.mistake.prompt, result.teach.prompt);
+    assert.equal("answer" in result.mistake, false);
+    const rows = await f.db.all(
+      "SELECT e.phase,e.answer,a.source_hash FROM exercises e JOIN exercise_alignment a ON a.exercise_id=e.id WHERE e.id IN (?,?,?)",
+      [result.mistake.id,result.teach.id,result.apply.id],
+    );
+    assert.equal(rows.length, 3);
+    assert.ok(rows.every((row) => row.source_hash === lceHash(f.lesson.content) && row.answer.includes("print")));
+    assert.equal(rows.filter((row) => row.phase === "lesson_transfer").length, 1);
+    assert.equal((await prepareLessonCoaching(f.db, "bob", f.lesson)).mistake.id, result.mistake.id);
+    assert.equal(generationCount, 1);
+  } finally {
+    DemoAIProvider.prototype.complete = complete;
+    if (provider === undefined) delete process.env.AI_PROVIDER;
+    else process.env.AI_PROVIDER = provider;
+    f.close();
+  }
+});
 
 test("A saved active lesson with a paraphrased citation resumes without an AI call", async () => {
   const f = await fixture();

@@ -85,6 +85,7 @@ import {
   boardView,
   activeExercise,
 } from "@/lib/study-service";
+import { prepareLessonCoaching } from "@/lib/lesson-coaching";
 import { repairComponent } from "@/lib/repair";
 import { ensureSeed, insertCourse } from "@/lib/seed";
 import {
@@ -503,7 +504,7 @@ async function getRoute(request: Request, context: Context) {
         [user.id, lesson.skill_id],
       );
       const practicePassed = !!(await db.get(
-        "SELECT a.id FROM exercise_attempts a JOIN exercises e ON e.id=a.exercise_id WHERE a.user_id=? AND e.lesson_id=? AND a.score>=0.6 AND (e.phase IS NULL OR e.phase='control') AND (e.id NOT LIKE 'active-%' OR e.id LIKE 'active-transfer-%')",
+        "SELECT a.id FROM exercise_attempts a JOIN exercises e ON e.id=a.exercise_id WHERE a.user_id=? AND e.lesson_id=? AND a.score>=0.6 AND (e.phase IS NULL OR e.phase IN ('control','lesson_transfer')) AND (e.id NOT LIKE 'active-%' OR e.id LIKE 'active-transfer-%')",
         [user.id, lesson.id],
       ));
       const preparation = await db.get(
@@ -883,6 +884,12 @@ async function postRoute(request: Request, context: Context) {
       await requireUnlocked(db, lesson, user.id);
       return respond(await prepareExperience(db, lesson, user.id));
     }
+    if (p[0] === "lessons" && p[1] && p[2] === "coaching") {
+      z.object({}).strict().parse(input);
+      const lesson = await accessibleLesson(db, p[1], user.id);
+      await requireUnlocked(db, lesson, user.id);
+      return respond(await prepareLessonCoaching(db, user.id, lesson));
+    }
     if (p[0] === "lessons" && p[1] && p[2] === "study")
       return respond(await studyAction(db, user.id, p[1], input));
     if (p[0] === "intake") {
@@ -1233,6 +1240,8 @@ async function postRoute(request: Request, context: Context) {
           hint: `Вычтите ${num} из обеих частей, затем разделите на 2.`,
           explanation: `2x = ${num2 * 2}, поэтому x = ${num2}.`,
         };
+      else if (!a.selection && aiProvider().name !== "demo")
+        return respond((await prepareLessonCoaching(db, user.id, lesson)).apply);
       else
         generated = {
           ...ex,

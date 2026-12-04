@@ -1237,11 +1237,12 @@ function LessonPage({
               }}
               exercise={exercise}
               alternatives={l.exercises}
+              coachingEnabled={loaded.features?.adaptiveTasks !== false}
               started={started.current}
               passed={passed}
               onStage={setLearningStage}
-              onResult={(result) => {
-                if (result.score >= 0.6) setPassed(true);
+              onResult={(result, countsForCompletion = true) => {
+                if (countsForCompletion && result.score >= 0.6) setPassed(true);
                 if (result.intervention) setIntervention(result.intervention);
                 refresh().catch(() => {});
               }}

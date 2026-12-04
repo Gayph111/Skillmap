@@ -83,6 +83,8 @@ test("Malformed course JSON recovers to a valid curated course", async () => {
   }
 });
 test("Each AI role has a distinct scoped prompt", () => {
-  assert.equal(Object.keys(rolePrompts).length, 34);
-  assert.equal(new Set(Object.values(rolePrompts)).size, 34);
+  const prompts = Object.values(rolePrompts);
+  assert.equal(new Set(prompts).size, prompts.length);
+  assert.match(rolePrompts.lesson_coaching, /Mistake: show an actual plausible mistaken action/);
+  assert.match(rolePrompts.lesson_coaching, /Teach: ask the learner to justify a specific decision/);
 });

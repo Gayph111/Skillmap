@@ -236,9 +236,6 @@ export function publicExperience(pack: LearningExperience) {
 
 export function sourceStudy(content: string) {
   const sections = content.split(/^#{1,4}\s+/m).slice(1);
-  const mistakes = sections.find((part) =>
-    /^(?:частые|типичные|распространённые|распространенные) ошибки\s*$/i.test(part.split("\n")[0].trim()),
-  )?.split("\n").slice(1).join("\n").trim();
   for (const section of sections) {
     const lines = section.trim().split("\n");
     const first = lines.findIndex((line) => /^\s*1[.)]\s+/.test(line));
@@ -247,7 +244,7 @@ export function sourceStudy(content: string) {
       .split(/^\s*\d+[.)]\s+/m).filter((line) => line.trim())
       .map((line) => line.trim());
     if (steps.length >= 2 && steps.length <= 8)
-      return { title: lines[0].trim(), problem: lines.slice(1, first).join("\n").trim(), steps, mistakes };
+      return { problem: lines.slice(1, first).join("\n").trim(), steps };
   }
-  return { mistakes, steps: [] };
+  return { steps: [] };
 }

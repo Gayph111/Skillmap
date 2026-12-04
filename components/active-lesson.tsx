@@ -1,5 +1,5 @@
 "use client";
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowRight,
   Check,
@@ -13,6 +13,7 @@ import { api, RichText } from "./ui";
 import { Practice } from "./practice";
 import { LearningLab } from "./learning-labs";
 import type { Exercise, Row } from "@/lib/types";
+import type { Coaching } from "@/lib/lesson-coaching-contract";
 import { relevantCards, sourceStudy } from "@/lib/learning-experience";
 import { PrerequisiteGate } from "./course-glossary";
 import type {
@@ -271,6 +272,7 @@ export function ActiveLesson({
   study: initial,
   exercise,
   alternatives,
+  coachingEnabled,
   started,
   onResult,
   onStage,
@@ -280,8 +282,9 @@ export function ActiveLesson({
   study: Row;
   exercise: Exercise;
   alternatives: Exercise[];
+  coachingEnabled: boolean;
   started: number;
-  onResult: (r: Row) => void;
+  onResult: (r: Row, countsForCompletion?: boolean) => void;
   onStage: (stage: number) => void;
   passed: boolean;
 }) {
@@ -293,12 +296,20 @@ export function ActiveLesson({
     [panel, setPanel] = useState<"brief" | "note" | "">(""),
     [revealed, setRevealed] = useState(0),
     [stepThought, setStepThought] = useState(""),
-    [teach, setTeach] = useState<Exercise | null>(null),
+    [coaching, setCoaching] = useState<{
+      walkthrough: Coaching["walkthrough"];
+      mistake: Exercise;
+      teach: Exercise;
+      apply: Exercise;
+    } | null>(coachingEnabled ? initial.coaching || null : null),
+    [coachingBusy, setCoachingBusy] = useState(false),
+    [coachingError, setCoachingError] = useState(""),
     [transfer, setTransfer] = useState<Exercise | null>(null),
     [exerciseBusy, setExerciseBusy] = useState(false),
     [wrong, setWrong] = useState(false);
   const queue = useRef(Promise.resolve());
   const lastExercise = useRef(exercise.id);
+  const coachingRequested = useRef(false);
   const pack = study.experience as Pack | null;
   async function prepare() {
     setPreparing(true);
@@ -332,22 +343,33 @@ export function ActiveLesson({
       .getElementById("active-learning")
       ?.scrollIntoView({ behavior: "smooth", block: "start" });
   }
-  async function extra(kind: "teach" | "transfer") {
+  async function extra() {
     setExerciseBusy(true);
     setError("");
     try {
-      const r = await api("practice", { lessonId: lesson.id, mode: kind });
-      if (kind === "teach") setTeach(r);
-      else setTransfer(r);
+      setTransfer(await api("practice", { lessonId: lesson.id, mode: "transfer" }));
     } catch (e) {
       setError((e as Error).message);
     } finally {
       setExerciseBusy(false);
     }
   }
+  const prepareCoaching = useCallback(async () => {
+    coachingRequested.current = true;
+    setCoachingBusy(true);
+    setCoachingError("");
+    try {
+      setCoaching(await api(`lessons/${lesson.id}/coaching`, {}));
+    } catch (e) {
+      setCoachingError((e as Error).message);
+    } finally {
+      setCoachingBusy(false);
+    }
+  }, [lesson.id]);
   useEffect(() => {
-    if (stage === 3 && pack && !teach) void extra("teach");
-  }, [stage, !!pack]);
+    if (coachingEnabled && stage >= 1 && stage <= 3 && !coaching && !coachingRequested.current)
+      void prepareCoaching();
+  }, [stage, coaching, coachingEnabled, prepareCoaching]);
   useEffect(() => {
     if (lastExercise.current !== exercise.id) {
       lastExercise.current = exercise.id;
@@ -364,6 +386,7 @@ export function ActiveLesson({
   }));
   const steps = pack?.steps || sourceSteps;
   const alternate = alternatives.find((candidate) => candidate.id !== exercise.id);
+  const coachedTask = stage === 2 ? coaching?.mistake : coaching?.teach;
   return (
     <div className="active-learning" id="active-learning">
       <details className="lesson-criteria">
@@ -466,8 +489,25 @@ export function ActiveLesson({
               <h2>Поймите правило на примере</h2>
               <p>Короткая идея → конкретный пример → ваш следующий шаг.</p>
             </div>
-            <SummaryCards cards={cards} />
-            {steps.length > 0 && (
+            {coaching ? (
+              <div className="guided-steps">
+                <h3>Практический разбор</h3>
+                <RichText>{coaching.walkthrough.scenario}</RichText>
+                {coaching.walkthrough.steps.map((step, index) => (
+                  <div className="guided-step" key={index}>
+                    <span className="step-badge">{index + 1}</span>
+                    <div>
+                      <RichText>{step.action}</RichText>
+                      <details>
+                        <summary>Как проверить результат</summary>
+                        <RichText>{step.result}</RichText>
+                      </details>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            ) : <SummaryCards cards={cards} />}
+            {!coaching && steps.length > 0 && (
               <div className="guided-steps">
                 <h3>Разберите решение по шагам</h3>
                 {!pack && source.problem && <RichText>{source.problem}</RichText>}
@@ -513,80 +553,29 @@ export function ActiveLesson({
             </details>
           </>
         )}
-        {stage === 2 && (
+        {(stage === 2 || stage === 3) && (
           <>
             <div className="activity-heading">
-              <span className="eyebrow">03 / ПОЙМАЙТЕ ЛОВУШКУ</span>
-              <h2>Помогите однокласснику разобраться</h2>
-              {pack && <p>Найдите ошибку в рассуждении и выберите точное исправление.</p>}
+              <h2>{stage === 2 ? "Найдите причину ошибки" : "Обоснуйте решение"}</h2>
+              {coachingEnabled && <p>ИИ проверит ответ по критериям и объяснит, что получилось и что исправить.</p>}
             </div>
-            {pack ? (
-              <MicroCheck
-                lessonId={lesson.id}
-                kind="mistake"
-                question={pack.mistake}
-                previous={study.state?.mistake}
-                onChecked={(r) => setWrong(!r.correct)}
-              />
-            ) : (
-              <SourceRecall
-                key="mistake"
-                prompt="Где в этой теме легко ошибиться? Назовите ошибку и объясните, как её избежать."
-                explanation={source.mistakes}
-                cards={source.mistakes ? undefined : cards.slice(0, 2)}
-              />
-            )}
-            {wrong && (
-              <div className="alternative-view">
-                <Lightbulb size={20} />
-                <div>
-                  <h3>Посмотрим на это иначе</h3>
-                  <p>
-                    Проверьте одну величину на модели или вернитесь к примеру в
-                    конспекте.
-                  </p>
-                  <LearningLab kind={study.lab as LabKind} />
-                  <SummaryCards
-                    cards={relevantCards(
-                      cards,
-                      pack?.mistake.question || exercise.prompt,
-                    )}
-                  />
-                </div>
-              </div>
-            )}
-          </>
-        )}
-        {stage === 3 && (
-          <>
-            <div className="activity-heading">
-              <span className="eyebrow">04 / ОБЪЯСНИТЕ ДРУГОМУ</span>
-              <h2>Побудьте наставником</h2>
-              <p>
-                Своё объяснение помогает заметить то, что ещё непонятно.
-                {pack && " ИИ проверит правило и ваш пример."}
-              </p>
-            </div>
-            {teach ? (
+            {coachedTask ? (
               <Practice
-                exercise={teach}
+                key={coachedTask.id}
+                exercise={coachedTask}
                 lessonStarted={started}
-                onResult={() => {}}
+                onResult={(result) => onResult(result, false)}
               />
-            ) : pack ? (
-              <button
-                className="button quiet"
-                disabled={exerciseBusy}
-                onClick={() => extra("teach")}
-              >
-                {exerciseBusy ? "Готовим вопрос…" : "Открыть вопрос"}
-              </button>
-            ) : (
-              <SourceRecall
-                key="teach"
-                prompt="Объясните главное правило так, чтобы одноклассник смог применить его. Приведите свой пример."
-                cards={cards}
-              />
+            ) : coachingError ? (
+              <div>
+                <p role="status">{coachingError}</p>
+                <button className="button quiet" onClick={prepareCoaching}>Продолжить подготовку</button>
+              </div>
+            ) : coachingEnabled ? (
+              <p role="status">Готовим задачу по этому уроку.</p>
+            ) : null}
+            {!coachedTask && (
+              <button className="button quiet" onClick={() => go(4)}>К основной практике</button>
             )}
           </>
         )}
@@ -608,7 +597,6 @@ export function ActiveLesson({
               onResult={(r) => {
                 onResult(r);
                 setWrong(r.score < 0.6);
-                if (r.score >= 0.6) go(5);
               }}
             />
             {wrong && (
@@ -629,12 +617,13 @@ export function ActiveLesson({
                 </div>
               </div>
             )}
-            {(pack || alternate || transfer) && (
+            {(coaching || pack || alternate || transfer) && (
               <button
                 className="button quiet transfer-button"
                 disabled={exerciseBusy}
                 onClick={() =>
-                  transfer ? setTransfer(null) : pack ? extra("transfer") : setTransfer(alternate || null)
+                  transfer ? setTransfer(null) : coaching ? setTransfer(coaching.apply) :
+                    alternate ? setTransfer(alternate) : extra()
                 }
               >
                 <RotateCcw size={16} />
@@ -678,6 +667,9 @@ export function ActiveLesson({
           </>
         )}
       </section>
+      {stage === 1 && !coaching && coachingBusy && (
+        <p role="status" className="muted">Готовим отдельный практический разбор и задания по уроку.</p>
+      )}
       {!pack && (
         <div className="experience-status">
           {preparing ? (
