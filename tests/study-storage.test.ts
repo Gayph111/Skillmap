@@ -18,7 +18,13 @@ import {
 } from "../lib/study-service";
 import { accessibleLesson } from "../lib/service";
 import { DemoAIProvider } from "../lib/ai";
-import { prepareLessonCoaching } from "../lib/lesson-coaching";
+import {
+  claimCoachingStep,
+  coachingStatus,
+  prepareLessonCoaching,
+  runCoachingStep,
+} from "../lib/lesson-coaching";
+import { GatewayError } from "../lib/ai-gateway";
 import {
   ensureLessonConsistency,
   conceptsFor,
@@ -59,19 +65,26 @@ async function fixture() {
   return { db, lesson, close: () => sqlite.close() };
 }
 
-test("Reviewed applied activities retain distinct prompts, gradeable criteria and phase-specific alignment", async () => {
+test("Coaching resumes a saved draft after a timed-out review and publishes gradeable exercises", async () => {
   const f = await fixture();
   const provider = process.env.AI_PROVIDER;
   const complete = DemoAIProvider.prototype.complete;
+  const fallback = process.env.AI_ALLOW_DEMO_FALLBACK;
   process.env.AI_PROVIDER = "demo";
+  process.env.AI_ALLOW_DEMO_FALLBACK = "false";
   const mode = (prompt: string) => ({
     prompt, reference: "Сложение складывает числа, а print выводит результат.",
     rubric: ["Названо действие с числами", "Верно описан вывод результата"],
     hint: "Определите, какое действие выполняется до вывода.",
   });
   let generationCount = 0;
+  let reviewCount = 0;
   try {
     DemoAIProvider.prototype.complete = async function (role, input) {
+      if (role === "consistency_review" && input.kind === "lesson_coaching") {
+        assert.equal(input.requestTimeoutMs, 120000);
+        if (++reviewCount === 1) throw new GatewayError("timeout", 504, "Test timeout");
+      }
       if (role !== "lesson_coaching") return complete.call(this, role, input);
       generationCount++;
       return JSON.stringify({
@@ -87,7 +100,31 @@ test("Reviewed applied activities retain distinct prompts, gradeable criteria an
         apply: mode("В двух контейнерах 4 и 6 карандашей. Напишите команду для вывода общего количества."),
       });
     };
-    const result = await prepareLessonCoaching(f.db, "alice", f.lesson);
+    const claims = await Promise.all([
+      claimCoachingStep(f.db, "alice", f.lesson),
+      claimCoachingStep(f.db, "bob", f.lesson),
+    ]);
+    const writer = claims.find((job) => job !== null);
+    assert.ok(writer);
+    assert.equal(claims.filter(Boolean).length, 1);
+    assert.equal((await coachingStatus(f.db, f.lesson)).status, "running");
+    await runCoachingStep(f.db, "alice", f.lesson, writer);
+    assert.equal(reviewCount, 0);
+    assert.deepEqual(await coachingStatus(f.db, f.lesson), { status: "pending", phase: "checking" });
+    const check = await claimCoachingStep(f.db, "alice", f.lesson);
+    assert.ok(check);
+    await runCoachingStep(f.db, "alice", f.lesson, check);
+    assert.equal((await coachingStatus(f.db, f.lesson)).status, "retry");
+    assert.equal(await claimCoachingStep(f.db, "bob", f.lesson), null);
+    await f.db.run("UPDATE lce_checks SET created_at=0 WHERE id=?", [check.id]);
+    const resume = await claimCoachingStep(f.db, "alice", f.lesson);
+    assert.ok(resume);
+    assert.equal(resume.phase, "checking");
+    await runCoachingStep(f.db, "alice", f.lesson, resume);
+    const ready = await coachingStatus(f.db, f.lesson);
+    assert.equal(ready.status, "ready");
+    const result = ready.coaching;
+    assert.equal(reviewCount, 2);
     assert.equal(result.mistake.kind, "explain");
     assert.notEqual(result.mistake.prompt, result.teach.prompt);
     assert.equal("answer" in result.mistake, false);
@@ -104,6 +141,8 @@ test("Reviewed applied activities retain distinct prompts, gradeable criteria an
     DemoAIProvider.prototype.complete = complete;
     if (provider === undefined) delete process.env.AI_PROVIDER;
     else process.env.AI_PROVIDER = provider;
+    if (fallback === undefined) delete process.env.AI_ALLOW_DEMO_FALLBACK;
+    else process.env.AI_ALLOW_DEMO_FALLBACK = fallback;
     f.close();
   }
 });

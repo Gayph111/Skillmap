@@ -1,5 +1,5 @@
 "use client";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   ArrowRight,
   Check,
@@ -9,11 +9,11 @@ import {
   RotateCcw,
   Sparkles,
 } from "lucide-react";
-import { api, RichText } from "./ui";
-import { Practice } from "./practice";
+import { api, RequestError, RichText } from "./ui";
+import { Practice, type PracticeExercise } from "./practice";
 import { LearningLab } from "./learning-labs";
 import type { Exercise, Row } from "@/lib/types";
-import type { Coaching } from "@/lib/lesson-coaching-contract";
+import type { CoachingStatus } from "@/lib/lesson-coaching";
 import { relevantCards, sourceStudy } from "@/lib/learning-experience";
 import { PrerequisiteGate } from "./course-glossary";
 import type {
@@ -296,20 +296,17 @@ export function ActiveLesson({
     [panel, setPanel] = useState<"brief" | "note" | "">(""),
     [revealed, setRevealed] = useState(0),
     [stepThought, setStepThought] = useState(""),
-    [coaching, setCoaching] = useState<{
-      walkthrough: Coaching["walkthrough"];
-      mistake: Exercise;
-      teach: Exercise;
-      apply: Exercise;
-    } | null>(coachingEnabled ? initial.coaching || null : null),
-    [coachingBusy, setCoachingBusy] = useState(false),
+    [coaching, setCoaching] = useState<Extract<CoachingStatus, { status: "ready" }>["coaching"] | null>(
+      coachingEnabled ? initial.coaching || null : null,
+    ),
+    [coachingProgress, setCoachingProgress] = useState(""),
     [coachingError, setCoachingError] = useState(""),
-    [transfer, setTransfer] = useState<Exercise | null>(null),
+    [coachingRetryCount, setCoachingRetryCount] = useState(0),
+    [transfer, setTransfer] = useState<PracticeExercise | null>(null),
     [exerciseBusy, setExerciseBusy] = useState(false),
     [wrong, setWrong] = useState(false);
   const queue = useRef(Promise.resolve());
   const lastExercise = useRef(exercise.id);
-  const coachingRequested = useRef(false);
   const pack = study.experience as Pack | null;
   async function prepare() {
     setPreparing(true);
@@ -354,22 +351,66 @@ export function ActiveLesson({
       setExerciseBusy(false);
     }
   }
-  const prepareCoaching = useCallback(async () => {
-    coachingRequested.current = true;
-    setCoachingBusy(true);
-    setCoachingError("");
-    try {
-      setCoaching(await api(`lessons/${lesson.id}/coaching`, {}));
-    } catch (e) {
-      setCoachingError((e as Error).message);
-    } finally {
-      setCoachingBusy(false);
-    }
-  }, [lesson.id]);
+  const needsCoaching = coachingEnabled && stage >= 1 && stage <= 3 && !coaching;
+  const manualCoachingRetry = useRef(false);
+  function retryCoaching() {
+    manualCoachingRetry.current = true;
+    setCoachingRetryCount((count) => count + 1);
+  }
   useEffect(() => {
-    if (coachingEnabled && stage >= 1 && stage <= 3 && !coaching && !coachingRequested.current)
-      void prepareCoaching();
-  }, [stage, coaching, coachingEnabled, prepareCoaching]);
+    if (!needsCoaching) return;
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout>;
+    let connectionErrors = 0;
+    const endpoint = "lessons/" + lesson.id + "/coaching";
+    setCoachingError("");
+    setCoachingProgress("Готовим задания по этому уроку.");
+
+    async function poll(start: boolean) {
+      try {
+        const job: CoachingStatus = await api(endpoint, start
+          ? { background: true, retry: manualCoachingRetry.current }
+          : undefined);
+        if (cancelled) return;
+        if (start) manualCoachingRetry.current = false;
+        connectionErrors = 0;
+        if (job.status === "ready") {
+          setCoaching(job.coaching);
+          return;
+        }
+        if (job.status === "failed") {
+          setCoachingError(job.message);
+          return;
+        }
+        setCoachingProgress(job.status === "retry"
+          ? "Ещё раз запускаем подготовку. Готовые этапы сохранены."
+          : job.phase === "checking"
+            ? "Черновик готов. Проверяем задания и ответы."
+            : "Готовим задания по этому уроку.");
+        timer = setTimeout(
+          () => void poll(job.status === "pending" || job.status === "retry"),
+          job.status === "pending" ? 350 : job.status === "retry"
+            ? Math.min(8000, Math.max(1000, (job.retryAt || Date.now()) - Date.now()))
+            : 4000,
+        );
+      } catch (error) {
+        if (cancelled) return;
+        const blocked = error instanceof RequestError && error.status < 500 && error.status !== 429;
+        if (!blocked && ++connectionErrors <= 3) {
+          timer = setTimeout(() => void poll(start), 3000 * connectionErrors);
+          return;
+        }
+        setCoachingError(blocked ? error.message :
+          "Не удалось получить статус заданий. Продолжите подготовку или перейдите к основной практике.");
+      }
+    }
+
+    void poll(true);
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [needsCoaching, lesson.id, coachingRetryCount]);
   useEffect(() => {
     if (lastExercise.current !== exercise.id) {
       lastExercise.current = exercise.id;
@@ -569,10 +610,10 @@ export function ActiveLesson({
             ) : coachingError ? (
               <div>
                 <p role="status">{coachingError}</p>
-                <button className="button quiet" onClick={prepareCoaching}>Продолжить подготовку</button>
+                <button className="button quiet" onClick={retryCoaching}>Продолжить подготовку</button>
               </div>
             ) : coachingEnabled ? (
-              <p role="status">Готовим задачу по этому уроку.</p>
+              <p role="status">{coachingProgress || "Готовим задания по этому уроку."}</p>
             ) : null}
             {!coachedTask && (
               <button className="button quiet" onClick={() => go(4)}>К основной практике</button>
@@ -667,9 +708,14 @@ export function ActiveLesson({
           </>
         )}
       </section>
-      {stage === 1 && !coaching && coachingBusy && (
-        <p role="status" className="muted">Готовим отдельный практический разбор и задания по уроку.</p>
-      )}
+      {stage === 1 && needsCoaching && (coachingError ? (
+        <div>
+          <p role="status">{coachingError}</p>
+          <button className="button quiet" onClick={retryCoaching}>Продолжить подготовку</button>
+        </div>
+      ) : (
+        <p role="status" className="muted">{coachingProgress}</p>
+      ))}
       {!pack && (
         <div className="experience-status">
           {preparing ? (

@@ -69,6 +69,8 @@ export async function enforceExperimentPolicy(
     throw new HttpError(423, "Сначала завершите текущий этап эксперимента.");
   const flags = await effectiveFeatures(db, userId),
     key = path[0];
+  if (key === "lessons" && path[2] === "coaching" && !flags.adaptiveTasks)
+    throw new HttpError(403, "Дополнительная практика отключена протоколом группы.");
   if (!write) {
     if (["research", "generation"].includes(key))
       throw new HttpError(403, "Раздел недоступен во время эксперимента.");
@@ -101,8 +103,6 @@ export async function enforceExperimentPolicy(
   };
   if (required[key] && !flags[required[key]])
     throw new HttpError(403, "Эта функция отключена протоколом группы.");
-  if (key === "lessons" && path[2] === "coaching" && !flags.adaptiveTasks)
-    throw new HttpError(403, "Дополнительная практика отключена протоколом группы.");
   if (key === "didapt-v2") {
     if (!["session", "events", "adaptations", "manual"].includes(path[1]))
       throw new HttpError(403, "Настройки исследования зафиксированы.");

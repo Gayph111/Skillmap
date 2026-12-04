@@ -85,7 +85,12 @@ import {
   boardView,
   activeExercise,
 } from "@/lib/study-service";
-import { prepareLessonCoaching } from "@/lib/lesson-coaching";
+import {
+  claimCoachingStep,
+  coachingStatus,
+  prepareLessonCoaching,
+  runCoachingStep,
+} from "@/lib/lesson-coaching";
 import { repairComponent } from "@/lib/repair";
 import { ensureSeed, insertCourse } from "@/lib/seed";
 import {
@@ -490,6 +495,7 @@ async function getRoute(request: Request, context: Context) {
       const lesson = await accessibleLesson(db, p[1], user.id);
       const course = await requireUnlocked(db, lesson, user.id);
       if (p[2] === "experience") return respond(await studyView(db, lesson, user.id));
+      if (p[2] === "coaching") return respond(await coachingStatus(db, lesson));
       await ensureLessonConsistency(db, user.id, lesson);
       const exercises = await alignedExercises(
         db,
@@ -885,10 +891,20 @@ async function postRoute(request: Request, context: Context) {
       return respond(await prepareExperience(db, lesson, user.id));
     }
     if (p[0] === "lessons" && p[1] && p[2] === "coaching") {
-      z.object({}).strict().parse(input);
+      const action = z
+        .object({ background: z.literal(true).optional(), retry: z.boolean().optional() })
+        .strict()
+        .parse(input);
       const lesson = await accessibleLesson(db, p[1], user.id);
       await requireUnlocked(db, lesson, user.id);
-      return respond(await prepareLessonCoaching(db, user.id, lesson));
+      if (!action.background)
+        return respond(await prepareLessonCoaching(db, user.id, lesson));
+      const job = await claimCoachingStep(db, user.id, lesson, action.retry);
+      if (job)
+        after(() => withDatabaseRequest(async () => {
+          await runCoachingStep(await database(), user.id, lesson, job);
+        }, true));
+      return respond(await coachingStatus(db, lesson), job ? 202 : 200);
     }
     if (p[0] === "lessons" && p[1] && p[2] === "study")
       return respond(await studyAction(db, user.id, p[1], input));

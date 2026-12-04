@@ -13,6 +13,7 @@ import { ru } from "@/lib/ru";
 import { useActivityClock } from "./activity-clock";
 import { emitLearningEvent, announceAdaptation } from "./didapt-events";
 import { PrerequisiteGate } from "./course-glossary";
+export type PracticeExercise = Omit<Exercise, "answer" | "rubric"> & { matchingValues?: string[] };
 export function Practice(props: Parameters<typeof CheckedPractice>[0]) {
   return (
     <PrerequisiteGate key={props.exercise.id} exerciseId={props.exercise.id} render={gate=><CheckedPractice key={gate.replacementExercise?.id||props.exercise.id} {...props} exercise={gate.replacementExercise||props.exercise}/>}/>
@@ -24,7 +25,7 @@ function CheckedPractice({
   lessonStarted,
   hintSteps,
 }: {
-  exercise: Exercise;
+  exercise: PracticeExercise;
   onResult: (r: Row) => void;
   lessonStarted: number;
   hintSteps?: string[];
@@ -111,7 +112,7 @@ function CheckedPractice({
   const open = ["open", "explain", "project", "problem"].includes(
     exercise.kind,
   );
-  const values = (exercise as any).matchingValues || exercise.options;
+  const values = exercise.matchingValues || exercise.options;
   const steps = hintSteps?.length
     ? hintSteps
     : [

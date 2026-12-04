@@ -780,6 +780,36 @@ export function anchorActiveEvidence(report: ConsistencyReview, lessonId: string
     }
 }
 
+function coachingReviewContext(
+  context: Awaited<ReturnType<typeof knowledgeContext>>,
+  bundle: ConsistencyBundle,
+) {
+  const source = [bundle.theory, ...bundle.exercises.flatMap((e) => [e.prompt, e.answerJson])]
+    .join("\n").toLowerCase();
+  const relevant = context.registry.filter((concept) =>
+    concept.placement === "current" ||
+    [concept.title, ...concept.aliases].some((term) =>
+      term.length >= 3 && source.includes(term.toLowerCase()),
+    ),
+  );
+  const dependencies = new Set(relevant.flatMap((concept) => concept.prerequisites));
+  const registry = context.registry
+    .filter((concept) => relevant.includes(concept) || dependencies.has(concept.id))
+    .map(({ id, title, aliases, placement, firstLessonId, prerequisites }) =>
+      ({ id, title, aliases, placement, firstLessonId, prerequisites }),
+    );
+  const previous = new Map(
+    context.priorTheory.filter(({ lessonId }) =>
+      registry.some((concept) => concept.firstLessonId === lessonId),
+    ).concat(context.priorTheory.slice(-2)).map((entry) => [entry.lessonId, entry]),
+  );
+  const priorTheory = [...previous.values()].slice(-3).map((entry) => ({
+    ...entry,
+    theory: entry.theory.slice(0, 2600),
+  }));
+  return { currentLessonId: context.currentLessonId, registry, priorTheory };
+}
+
 export async function reviewConsistency(
   db: DB,
   userId: string,
@@ -805,7 +835,7 @@ export async function reviewConsistency(
       {
         kind,
         lesson: { id: lesson.id, title: lesson.title },
-        ...context,
+        ...(kind === "lesson_coaching" ? coachingReviewContext(context, bundle) : context),
         bundle,
         extra: modelExtra || null,
         referenceExercise: referenceExercise || null,
