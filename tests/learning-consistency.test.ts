@@ -143,8 +143,9 @@ test("A confirmed course opens after final review even when glossary examples ar
     const ready = await advanceGenerationJob(f.db, "a", job.id);
     assert.equal(ready.status, "review");
     assert.deepEqual(calls, ["curriculum_verifier"]);
-    const { courseId } = await publishCurriculum(f.db, "a", job.id);
-    const glossary = await glossaryView(f.db, "a", courseId);
+    const published = await publishCurriculum(f.db, "a", job.id);
+    assert.ok("courseId" in published);
+    const glossary = await glossaryView(f.db, "a", published.courseId);
     assert.equal(glossary.concepts.length, 3);
     assert.ok(glossary.concepts.every((entry) => entry.example === "" && entry.state === "NOT_INTRODUCED"));
   } finally {
