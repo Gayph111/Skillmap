@@ -905,7 +905,9 @@ async function postRoute(request: Request, context: Context) {
         }
       }
       if (!p[1]) {
-        const config = intakeSchema.parse(input);
+        const { skipDiagnostic, ...config } = intakeSchema.extend({
+          skipDiagnostic: z.boolean().default(false),
+        }).parse(input);
         const support = topicSupport(config.goal);
         if (support.status === "unsupported")
           throw new HttpError(422, support.description);
@@ -916,6 +918,18 @@ async function postRoute(request: Request, context: Context) {
           throw new HttpError(400, (e as Error).message);
         }
         const id = randomUUID();
+        if (skipDiagnostic) {
+          const diagnosis = diagnose(config.goal, {}, true, config.level, []);
+          await db.run(
+            "INSERT INTO course_intakes(id,user_id,config,diagnosis,state,created_at) VALUES(?,?,?,?,?,?)",
+            [id, user.id, JSON.stringify({
+              ...config,
+              diagnosticSkipped: true,
+              diagnosticSubmission: JSON.stringify({ skipped: true, answers: {} }),
+            }), JSON.stringify(diagnosis), "ready", Date.now()],
+          );
+          return respond({ id, brief, support, questions: [], diagnosis }, 201);
+        }
         const diagnostic = await generateDiagnostic(db, user.id, config, id);
         await db.tx((tx) =>
           tx.run(

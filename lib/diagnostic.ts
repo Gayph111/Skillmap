@@ -128,6 +128,7 @@ export function shuffledDiagnostic(questions: DiagnosticQuestion[]) {
   });
 }
 export function storedQuestions(config: Record<string, any>): Question[] {
+  if (config.diagnosticSkipped === true) return [];
   if (config.diagnostic !== undefined)
     return storedDiagnosticSchema.parse(config.diagnostic).questions;
   // Only intakes created before AI diagnostics retain their original legacy keys.

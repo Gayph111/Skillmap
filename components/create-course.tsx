@@ -66,6 +66,7 @@ export function CreateCourse({
   }, [step, index]);
   async function prepare(e: React.FormEvent) {
     e.preventDefault();
+    const skipDiagnostic = (e.nativeEvent as SubmitEvent).submitter?.getAttribute("value") === "skip";
     const submittedGoal = normalizeGoal(
       String(
         new FormData(e.currentTarget as HTMLFormElement).get("goal") || goal,
@@ -84,13 +85,14 @@ export function CreateCourse({
         deadline,
         depth,
         presentation,
+        skipDiagnostic,
       });
       setIntake(next);
       setAnswers({});
       setIndex(0);
-      setResult(null);
+      setResult(skipDiagnostic ? next : null);
       setConfirmed(false);
-      setStep(1);
+      setStep(skipDiagnostic ? 2 : 1);
     } catch (e) {
       setError((e as Error).message);
     } finally {
@@ -179,8 +181,7 @@ export function CreateCourse({
         <h1>Создаём ваш курс</h1>
         <p>{intake?.brief.title}</p>
         <p className="muted">
-          Учитываем вашу цель и результаты диагностики. Обычно это занимает 1–3
-          минуты.
+          Открываем подготовку программы с учётом вашей цели и уровня.
         </p>
         <div className="brief-note">
           <CheckCircle2 size={20} />
@@ -413,6 +414,11 @@ export function CreateCourse({
                 ? "ИИ готовит и проверяет 6 вопросов…"
                 : "Далее: проверить знания"}
               <ArrowRight size={17} />
+            </button>
+            <button type="submit" value="skip" className="button quiet full-width"
+              disabled={busy || !intent || goal.trim().length < 3 || target.trim().length < 2}
+            >
+              Продолжить без теста
             </button>
           </form>
         )}

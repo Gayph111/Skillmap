@@ -213,6 +213,18 @@ test("Full learning flow, security boundaries, adaptation and rollback", async (
     cookie,
   );
   assert.equal(intake.response.status, 201);
+  const withoutTest = await request("intake", {
+    goal: "Learn Blender",
+    intent: "basics",
+    target: "Сделать простую сцену",
+    level: "intermediate",
+    minutes: 20,
+    skipDiagnostic: true,
+  }, cookie);
+  assert.equal(withoutTest.response.status, 201);
+  assert.deepEqual(withoutTest.data.questions, []);
+  assert.equal(withoutTest.data.diagnosis.basis, "self-report");
+  assert.equal(withoutTest.data.diagnosis.level, "intermediate");
   assert.equal(
     (
       await request(
